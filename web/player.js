@@ -1,0 +1,264 @@
+// The page: loads a model, forwards MIDI / mouse / computer keys to the engine.
+import { parsePmod, DEFAULTS } from "./pmod.js";
+import { decodeAttacks } from "./decode.js";
+import { createReverb } from "./reverb.js";
+
+const $ = (id) => document.getElementById(id);
+const say = (text, isError = false) => {
+  $("message").textContent = text;
+  $("message").classList.toggle("error", isError);
+};
+
+let context = null, node = null, loading = false;
+let loaded = null;      // the model in use, kept for switching engines
+let reverb = null, meter = null, meterData = null;
+
+// ---- engine ---------------------------------------------------------------
+const post = (msg) => node && node.port.postMessage(msg);
+
+async function startAudio() {
+  if (context) return;
+  context = new AudioContext({ latencyHint: "interactive" });
+  await context.audioWorklet.addModule("worklet.js");
+  node = new AudioWorkletNode(context, "pmod-piano", { numberOfInputs: 0, outputChannelCount: [2] });
+  // the engine and the reverb meet in `output`, where the peak is measured
+  const output = context.createGain();
+  output.connect(context.destination);
+  meter = context.createAnalyser();
+  meter.fftSize = 32768;          // longer than the time between two reports
+  meterData = new Float32Array(meter.fftSize);
+  output.connect(meter);
+  reverb = createReverb(context, node, output);
+  setReverb();
+  node.port.onmessage = ({ data }) => {
+    if (data.type === "loaded") {
+      loading = false;
+      markRange(data.keys);
+      say(`Ready, ${data.engine}: ${data.samples} samples, ${data.layers} velocity layers, ${context.sampleRate} Hz.`);
+    } else if (data.type === "error") {
+      loading = false;
+      say(data.message, true);
+    } else if (data.type === "status") {
+      $("voices").textContent = data.voices;
+      $("load").textContent = `${Math.round(100 * data.load)} %`;
+      meter.getFloatTimeDomainData(meterData);
+      const peak = meterData.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
+      $("peak").textContent = peak < 1e-5 ? "–" : `${(20 * Math.log10(peak)).toFixed(0)} dB`;
+      $("peak").classList.toggle("error", peak > 1);
+    }
+  };
+  sendParams();
+}
+
+// hand the model to the worklet, to be played by the chosen engine
+async function build() {
+  let wasm = null;
+  if ($("engine").value === "wasm") {
+    const response = await fetch("pianomodel.wasm");
+    if (!response.ok) throw new Error("no pianomodel.wasm: run `make web`, or choose the JavaScript port");
+    wasm = await response.arrayBuffer();
+  }
+  say("Building the model…");
+  post({ type: "load", ...loaded, wasm, maxVoices: 64 });
+}
+
+async function load(getBuffer, name) {
+  if (loading) return;
+  loading = true;
+  try {
+    await startAudio();
+    await context.resume();
+    say(`Reading ${name}…`);
+    const buffer = await getBuffer();
+    const model = parsePmod(buffer);
+    const decoded = await decodeAttacks(model, (n, total) => say(`Decoding attacks ${n} / ${total}…`));
+    loaded = { buffer, decoded };
+    await build();
+  } catch (e) {
+    loading = false;
+    say(e.message, true);
+  }
+}
+
+$("engine").onchange = async () => {
+  $("engine").blur();           // or the computer keys would drive the menu
+  if (!loaded || loading) return;
+  loading = true;
+  panic();
+  try {
+    await build();
+  } catch (e) {
+    loading = false;
+    say(e.message, true);
+  }
+};
+
+$("start").onclick = () => load(async () => {
+  const response = await fetch("splendid.pmod");
+  if (!response.ok) throw new Error("splendid.pmod is not next to this page: run `make web`, or choose a file");
+  return response.arrayBuffer();
+}, "splendid.pmod");
+
+$("file").onchange = () => {
+  const file = $("file").files[0];
+  if (file) load(() => file.arrayBuffer(), file.name);
+};
+
+// ---- controls -------------------------------------------------------------
+const controls = ["gain", "noise", "attack", "damper", "velCurve", "resonanceLevel"];
+
+function sendParams() {
+  for (const name of controls) post({ type: "param", name, value: Number($(name).value) });
+  post({ type: "param", name: "resonance", value: $("resonance").checked ? 1 : 0 });
+}
+function showValues() {
+  for (const name of controls) $(`${name}-value`).textContent = Number($(name).value).toFixed(2);
+}
+for (const name of controls) {
+  $(name).value = DEFAULTS[name];
+  $(name).oninput = () => { showValues(); sendParams(); };
+}
+showValues();
+$("resonance").onchange = sendParams;
+$("defaults").onclick = () => {
+  for (const name of controls) $(name).value = DEFAULTS[name];
+  $("resonance").checked = true;
+  $("reverb").value = 0;
+  $("decay").value = 2;
+  setReverb();
+  showValues();
+  sendParams();
+};
+
+// reverb belongs to the page, not to the engine
+function setReverb() {
+  const amount = Number($("reverb").value), seconds = Number($("decay").value);
+  $("reverb-value").textContent = amount ? amount.toFixed(2) : "dry";
+  $("decay-value").textContent = `${seconds.toFixed(1)} s`;
+  reverb?.setDecay(seconds);
+  reverb?.setAmount(amount);
+}
+$("reverb").oninput = setReverb;
+$("decay").onchange = setReverb;      // on release: each change builds a new impulse
+$("decay").oninput = () => { $("decay-value").textContent = `${Number($("decay").value).toFixed(1)} s`; };
+
+// ---- notes ----------------------------------------------------------------
+const keyElements = new Map();
+
+function show(key, down) {
+  keyElements.get(key)?.classList.toggle("down", down);
+}
+
+function midi(data) {
+  const [status, a, b] = data;
+  const type = status >> 4;
+  if (type === 9 && b > 0) { show(a, true); $("last").textContent = `key ${a}, velocity ${b}`; }
+  else if (type === 8 || type === 9) show(a, false);
+  else if (type === 11 && a === 64) $("pedal").classList.toggle("down", b >= 64);
+  post({ type: "midi", data: [status, a ?? 0, b ?? 0] });
+}
+const noteOn = (key, velocity = Number($("velocity").value)) => midi([0x90, key, velocity]);
+const noteOff = (key) => midi([0x80, key, 0]);
+const pedal = (down) => midi([0xb0, 64, down ? 127 : 0]);
+
+function panic() {
+  post({ type: "reset" });
+  reverb?.flush();
+  for (const el of keyElements.values()) el.classList.remove("down");
+  $("pedal").classList.remove("down");
+}
+$("panic").onclick = panic;
+$("velocity").oninput = () => { $("velocity-value").textContent = $("velocity").value; };
+
+// on-screen keyboard, 88 keys
+const isBlack = (key) => [1, 3, 6, 8, 10].includes(key % 12);
+let whites = 0;
+for (let key = 21; key <= 108; key++) if (!isBlack(key)) whites++;
+for (let key = 21, i = 0; key <= 108; key++) {
+  const el = document.createElement("div");
+  el.className = isBlack(key) ? "black" : "white";
+  el.style.left = `${(100 / whites) * (isBlack(key) ? i - 0.3 : i)}%`;
+  el.style.width = `${(100 / whites) * (isBlack(key) ? 0.6 : 1)}%`;
+  if (!isBlack(key)) i++;
+  el.title = `key ${key}`;
+  el.dataset.key = key;
+  $("keyboard").append(el);
+  keyElements.set(key, el);
+}
+function markRange(keys) {
+  const playable = new Set(keys);
+  for (const [key, el] of keyElements) el.classList.toggle("missing", !playable.has(key));
+}
+
+let mouseKey = null;
+function mouseTo(key) {
+  if (key === mouseKey) return;
+  if (mouseKey !== null) noteOff(mouseKey);
+  mouseKey = key;
+  if (key !== null) noteOn(key);
+}
+const keyAt = (e) => {
+  const key = document.elementFromPoint(e.clientX, e.clientY)?.dataset?.key;
+  return key ? Number(key) : null;
+};
+$("keyboard").onpointerdown = (e) => { e.preventDefault(); mouseTo(keyAt(e)); };
+window.addEventListener("pointermove", (e) => { if (mouseKey !== null && e.buttons) mouseTo(keyAt(e) ?? mouseKey); });
+window.addEventListener("pointerup", () => mouseTo(null));
+
+// computer keyboard: two rows as piano keys, Z / X octave, space = pedal
+const LAYOUT = ["KeyA", "KeyW", "KeyS", "KeyE", "KeyD", "KeyF", "KeyT", "KeyG", "KeyY", "KeyH", "KeyU", "KeyJ",
+  "KeyK", "KeyO", "KeyL", "KeyP", "Semicolon"];
+let octave = 60;
+const typed = new Map();      // physical key -> note, so an octave change cannot stick one
+
+window.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.type === "file") return;
+  const i = LAYOUT.indexOf(e.code);
+  if (e.code === "Space") { e.preventDefault(); if (!e.repeat) pedal(true); }
+  else if (e.code === "Escape") panic();
+  else if (e.code === "KeyZ") octave = Math.max(24, octave - 12);
+  else if (e.code === "KeyX") octave = Math.min(96, octave + 12);
+  else if (i >= 0 && !e.repeat) { typed.set(e.code, octave + i); noteOn(octave + i); }
+});
+window.addEventListener("keyup", (e) => {
+  if (e.code === "Space") { e.preventDefault(); pedal(false); }
+  else if (typed.has(e.code)) { noteOff(typed.get(e.code)); typed.delete(e.code); }
+});
+window.addEventListener("blur", () => {         // key releases are lost with the focus
+  for (const key of typed.values()) noteOff(key);
+  typed.clear();
+  mouseTo(null);
+});
+
+// ---- MIDI input -------------------------------------------------------------
+async function setupMidi() {
+  const select = $("input");
+  const unavailable = (why) => { select.innerHTML = `<option>${why}</option>`; select.disabled = true; };
+  if (!navigator.requestMIDIAccess) return unavailable("no Web MIDI in this browser");
+  let access;
+  try {
+    access = await navigator.requestMIDIAccess();
+  } catch {
+    return unavailable("MIDI access was refused");
+  }
+  const connect = () => {
+    const inputs = [...access.inputs.values()];
+    const chosen = select.value;
+    select.innerHTML = "";
+    select.add(new Option(inputs.length ? "all inputs" : "no MIDI input found", ""));
+    for (const input of inputs) select.add(new Option(input.name, input.id));
+    select.value = inputs.some((i) => i.id === chosen) ? chosen : "";
+    select.disabled = !inputs.length;
+    for (const input of inputs)
+      input.onmidimessage = ({ data }) => {
+        if (data[0] < 0xf0 && (!select.value || select.value === input.id)) midi(data);
+      };
+  };
+  access.onstatechange = connect;
+  select.onchange = panic;      // do not leave notes of the previous input hanging
+  connect();
+}
+setupMidi();
+// always start dry, even where the browser restores form values on reload
+$("reverb").value = 0;
+setReverb();

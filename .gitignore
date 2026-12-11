@@ -1,0 +1,20 @@
+# built by `make`
+build/
+*.o
+*.a
+
+# the SplendidGrandPiano samples; fetch with the git clone in DESIGN.md
+data/*
+!data/.gitkeep
+
+# working files from the pipeline (large, and regenerable); keep only the finished model
+out/*
+!out/splendid.pmod
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# node
+node_modules/

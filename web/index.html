@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pmod player</title>
+<style>
+  :root { color-scheme: light dark; --accent: #3b82f6; --error: #dc2626; }
+  body { font: 14px/1.5 system-ui, sans-serif; max-width: 960px; margin: 24px auto; padding: 0 16px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin: 10px 0; }
+  .params { display: grid; grid-template-columns: max-content 1fr 3.5em; gap: 4px 12px; max-width: 480px; }
+  .error { color: var(--error); }
+  .meters span { font-variant-numeric: tabular-nums; font-weight: 600; }
+  #keyboard { position: relative; height: 130px; margin: 12px 0; touch-action: none; user-select: none; }
+  #keyboard div { position: absolute; top: 0; box-sizing: border-box; border: 1px solid #444; border-radius: 0 0 3px 3px; }
+  #keyboard .white { height: 100%; background: #fff; }
+  #keyboard .black { height: 62%; background: #222; z-index: 1; }
+  #keyboard .missing { opacity: 0.35; }
+  #keyboard .down { background: var(--accent); }
+  #pedal { padding: 0 10px; border: 1px solid #888; border-radius: 4px; }
+  #pedal.down { background: var(--accent); color: #fff; }
+  .hint { opacity: 0.7; }
+</style>
+</head>
+<body>
+<h1>pmod player</h1>
+
+<div class="row">
+  <button id="start">Load splendid.pmod</button>
+  <label>or another model <input type="file" id="file" accept=".pmod"></label>
+  <label>engine <select id="engine">
+    <option value="wasm">C engine (WebAssembly)</option>
+    <option value="js">JavaScript port</option>
+  </select></label>
+</div>
+<div id="message" role="status">Load a model to start the audio.</div>
+
+<div class="row">
+  <label>MIDI input <select id="input"><option>waiting for permission…</option></select></label>
+  <button id="panic">Silence (Esc)</button>
+  <span id="pedal">pedal</span>
+  <span id="last" class="hint"></span>
+</div>
+
+<div id="keyboard"></div>
+<div class="row">
+  <label>Mouse and computer-key velocity <input type="range" id="velocity" min="1" max="127" value="80"></label>
+  <span id="velocity-value">80</span>
+</div>
+<div class="hint">Computer keys A W S E D … play, Z / X shift the octave, space is the pedal.</div>
+
+<div class="params">
+  <label for="reverb">Reverb (page only)</label><input type="range" id="reverb" min="0" max="1" step="0.02" value="0"><span id="reverb-value">dry</span>
+  <label for="decay">Reverb time</label><input type="range" id="decay" min="0.4" max="6" step="0.1" value="2"><span id="decay-value">2.0 s</span>
+</div>
+
+<div class="row">
+  <label><input type="checkbox" id="resonance" checked> Sympathetic resonance</label>
+  <button id="defaults">Reset settings</button>
+</div>
+<div class="params">
+  <label for="resonanceLevel">Resonance level</label><input type="range" id="resonanceLevel" min="0" max="4" step="0.05"><span id="resonanceLevel-value"></span>
+  <label for="gain">Output gain</label><input type="range" id="gain" min="0" max="1.5" step="0.01"><span id="gain-value"></span>
+  <label for="noise">Noise</label><input type="range" id="noise" min="0" max="3" step="0.05"><span id="noise-value"></span>
+  <label for="attack">Hammer attack</label><input type="range" id="attack" min="0" max="3" step="0.05"><span id="attack-value"></span>
+  <label for="damper">Damper speed</label><input type="range" id="damper" min="0.2" max="4" step="0.05"><span id="damper-value"></span>
+  <label for="velCurve">Velocity curve</label><input type="range" id="velCurve" min="0.5" max="4" step="0.05"><span id="velCurve-value"></span>
+</div>
+
+<div class="row meters">
+  <div>voices <span id="voices">0</span></div>
+  <div>audio thread load <span id="load">–</span></div>
+  <div>peak <span id="peak">–</span></div>
+</div>
+
+<script type="module" src="player.js"></script>
+</body>
+</html>
