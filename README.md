@@ -5,7 +5,7 @@
 
 The goal of this project is to see if a grand piano model can be squeezed into a roughly 1 MB download, be playable with a web interface, while maintaining realistic sound quality.
 
-Click on the screenshot for a live demo of the player.
+Click on the screenshot for a live demo of the player. Then click "Load splendid.pmod" in the app.
 
 <a href="https://mhulden.github.io/1MBGrandPiano"><img src="images/pmod-player-screenshot.png" alt="The browser player: an 88-key keyboard with sound controls" width="50%"></a>
 
