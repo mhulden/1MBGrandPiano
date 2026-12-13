@@ -135,7 +135,7 @@ void pm_engine_note_on(pm_engine *e, int key, int velocity)
     int layer[PM_MAX_LAYERS], n = 0;
     for (int l = 0; l < m->n_layers; l++)
         if (m->program[key][l].sample) {
-            have[n] = &m->program[key][l]; centre[n] = m->centre[l]; layer[n] = l; n++;
+            have[n] = &m->program[key][l]; centre[n] = have[n]->velocity; layer[n] = l; n++;
         }
     if (!n) return;
     e->held[key] = 1;
@@ -165,6 +165,8 @@ void pm_engine_note_on(pm_engine *e, int key, int velocity)
     v->age = 0;
     v->n_modes = p->padded;
     v->gain = powf(velocity / 127.0f, e->param[PM_PARAM_VEL_CURVE]);
+    if (m->recorded_dynamics)       /* the takes already follow (velocity/127)^2 */
+        v->gain /= powf(powf(lo->velocity, 1 - t) * powf(hi->velocity, t) / 127.0f, 2);
     v->env = 1; v->kill_rate = 0; v->level = v->gain;
     float before = 0, after = 0;
     for (int k = 0; k < p->padded; k++) {
@@ -187,7 +189,7 @@ void pm_engine_note_on(pm_engine *e, int key, int velocity)
     memset(v->noise_amp, 0, sizeof v->noise_amp);
 
     /* the SFZ low-passes its softest layer; open the filter gradually instead of switching */
-    v->lowpass = velocity < m->centre[0];
+    v->lowpass = !m->recorded_dynamics && velocity < m->centre[0];
     if (v->lowpass) {
         float x = (velocity - 30) / (m->centre[0] - 30);
         x = x < 0 ? 0 : x > 1 ? 1 : x;

@@ -5,7 +5,7 @@
 #include "pianomodel.h"
 
 #define PM_KEYS 128
-#define PM_MAX_LAYERS 4
+#define PM_MAX_LAYERS 16            /* velocity layers of one key */
 #define PM_MAX_TIMES 16
 #define PM_MAX_BANDS 32
 #define PM_BLOCK 64                 /* internal control block, samples */
@@ -30,6 +30,7 @@ typedef struct {
     int n, padded;
     double ratio;                   /* playback speed relative to the recording */
     double start;                   /* seconds skipped at the start (SFZ offset) */
+    float velocity;                 /* MIDI velocity this layer stands for */
     float *cr, *ci;                 /* per-sample rotation e^{(-sigma + i w)/rate} */
     float *aL_re, *aL_im, *aR_re, *aR_im;
     float *z0_re, *z0_im;           /* phasor at the start time */
@@ -56,7 +57,8 @@ typedef struct {                                /* playing state of all banks */
 struct pm_model {
     double rate, source_rate;
     int n_layers, n_times, n_bands, n_samples;
-    float centre[PM_MAX_LAYERS];
+    int recorded_dynamics;          /* version 2: samples keep their recorded levels */
+    float centre[PM_MAX_LAYERS];    /* version 1: the velocity of each layer */
     float times[PM_MAX_TIMES];
     float band_hz[PM_MAX_BANDS + 1];
     float band_var[PM_MAX_BANDS];   /* sample variance of a band per unit STFT power */
@@ -79,8 +81,13 @@ void pm_resonance_key(const pm_model *m, pm_resonance *res, int key, const float
  * with libopus, or by the host when built with PM_EXTERNAL_OPUS. */
 int pm_opus_decode(const uint8_t *packets, size_t bytes, int n_packets, float *pcm);
 
-/* pm_codec.c: Opus packets -> interleaved stereo float at `rate`. Returns malloc'd memory. */
+/* pm_codec.c: conversion from 48 kHz to the engine's rate, shared by all samples of a load. */
+typedef struct { double rate, cutoff, *weights; int half, phases; } pm_resampler;
+int pm_resampler_init(pm_resampler *rs, double rate);
+void pm_resampler_free(pm_resampler *rs);
+
+/* pm_codec.c: Opus packets -> interleaved stereo float at the resampler's rate. Returns malloc'd memory. */
 float *pm_decode_attack(const uint8_t *packets, size_t bytes, int n_packets, int preskip,
-                        int frames48, float scale, double rate, int *frames_out);
+                        int frames48, float scale, const pm_resampler *rs, int *frames_out);
 
 #endif

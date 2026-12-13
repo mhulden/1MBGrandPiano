@@ -57,11 +57,13 @@ static void to_band_power(const pm_model *m, float *db)
 }
 
 /* ---- samples ------------------------------------------------------------- */
-static int read_sample(reader *r, pm_model *m, pm_sample *s)
+static int read_sample(reader *r, pm_model *m, pm_sample *s, const pm_resampler *rs)
 {
     uint32_t n = u32(r), frames = u32(r);
     s->n_times = (int)u8(r);
     take(r, 3);
+    float level = m->recorded_dynamics ? f32(r) : 1;    /* applies to everything below */
+    if (!(level > 0 && level < 1e3f)) return 0;
     if (r->bad || n > 100000 || s->n_times < 1 || s->n_times > m->n_times) return 0;
     s->n_modes = (int)n;
     s->seconds = frames / m->source_rate;
@@ -77,7 +79,7 @@ static int read_sample(reader *r, pm_model *m, pm_sample *s)
         for (int c = 0; c < 2; c++) {
             double db = u8(r) * 0.5 - 115.0;
             double ph = u8(r) * (2 * PI / 256.0);
-            double a = pow(10.0, db / 20.0);
+            double a = level * pow(10.0, db / 20.0);
             (c ? s->aR_re : s->aL_re)[i] = (float)(a * cos(ph));
             (c ? s->aR_im : s->aL_im)[i] = (float)(a * sin(ph));
         }
@@ -86,17 +88,17 @@ static int read_sample(reader *r, pm_model *m, pm_sample *s)
     size_t cells = (size_t)s->n_times * 2 * (size_t)m->n_bands;
     s->noise_db = malloc(sizeof(float) * cells);
     if (!s->noise_db) return 0;
-    for (size_t i = 0; i < cells; i++) s->noise_db[i] = 1.5f * (float)(int8_t)u8(r);
+    for (size_t i = 0; i < cells; i++) s->noise_db[i] = 1.5f * (float)(int8_t)u8(r) + 20 * log10f(level);
     for (size_t i = 0; i < cells; i += (size_t)m->n_bands) to_band_power(m, s->noise_db + i);
 
-    float scale = f32(r);
+    float scale = level * f32(r);
     int frames48 = (int)u32(r), preskip = (int)u16(r), n_packets = (int)u16(r);
     if (r->bad || frames48 < 0 || frames48 > 480000) return 0;
     size_t start = r->pos;
     for (int i = 0; i < n_packets; i++) take(r, u16(r));
     if (r->bad) return 0;
     s->attack = pm_decode_attack(r->p + start, r->pos - start, n_packets, preskip,
-                                 frames48, scale, m->rate, &s->attack_frames);
+                                 frames48, scale, rs, &s->attack_frames);
     return s->attack != NULL;
 }
 
@@ -301,21 +303,64 @@ done:
     return ok;
 }
 
-/* ---- public -------------------------------------------------------------- */
+/* ---- which sample each layer of a key plays ------------------------------ */
 typedef struct { uint8_t layer, lokey, hikey, keycentre; uint16_t sample, offset; float damper; } region;
+
+static int add_program(pm_model *m, int key, int l, const region *g, float velocity)
+{
+    double ratio = pow(2.0, (key - g->keycentre) / 12.0);
+    pm_program *p = &m->program[key][l];
+    if (!build_program(m, p, &m->samples[g->sample], ratio, g->offset / m->source_rate)) return 0;
+    p->velocity = velocity;
+    m->damper_rate[key] = g->damper > 0 ? 6.9f / g->damper : 0;     /* -60 dB in `damper` s */
+    return 1;
+}
+
+/* Version 1 regions name a layer. Version 2 regions name a velocity (in the same
+ * byte), and each key has its own list of them, softest first. The first region
+ * to claim a layer or velocity of a key wins. */
+static int build_programs(pm_model *m, const region *regions, uint32_t n_regions, int key)
+{
+    const region *use[PM_MAX_LAYERS];
+    int n = 0;
+    for (uint32_t i = 0; i < n_regions; i++) {
+        const region *g = &regions[i];
+        if (key < g->lokey || key > g->hikey) continue;
+        if (!m->recorded_dynamics) {
+            if (!m->program[key][g->layer].sample && !add_program(m, key, g->layer, g, m->centre[g->layer]))
+                return 0;
+            continue;
+        }
+        int at = 0;
+        while (at < n && use[at]->layer < g->layer) at++;
+        if ((at < n && use[at]->layer == g->layer) || n == m->n_layers) continue;
+        memmove(use + at + 1, use + at, sizeof use[0] * (size_t)(n - at));
+        use[at] = g;
+        n++;
+    }
+    for (int l = 0; l < n; l++)
+        if (!add_program(m, key, l, use[l], use[l]->layer)) return 0;
+    return 1;
+}
+
+/* ---- public -------------------------------------------------------------- */
 
 pm_model *pm_model_load(const void *data, size_t size, double sample_rate, char *err, size_t errlen)
 {
     const char *why = "out of memory";
     reader r = { data, size, 0, 0 };
     region *regions = NULL;
+    pm_resampler rs = { 0 };
     pm_model *m = calloc(1, sizeof *m);
     if (!m) goto fail;
     if (!data || sample_rate < 8000 || sample_rate > 768000) { why = "bad arguments"; goto fail; }
     m->rate = sample_rate;
 
     why = "not a pmod file";
-    if (memcmp(take(&r, 4), "PMOD", 4) != 0 || u32(&r) != 1) goto fail;
+    if (memcmp(take(&r, 4), "PMOD", 4) != 0) goto fail;
+    uint32_t version = u32(&r);
+    if (version < 1 || version > 2) goto fail;
+    m->recorded_dynamics = version == 2;
     m->source_rate = f32(&r);
     m->n_layers = (int)u32(&r);
     m->n_times = (int)u32(&r);
@@ -323,16 +368,16 @@ pm_model *pm_model_load(const void *data, size_t size, double sample_rate, char 
     uint32_t n_samples = u32(&r), n_regions = u32(&r);
     if (r.bad || m->source_rate < 8000 || m->n_layers < 1 || m->n_layers > PM_MAX_LAYERS
         || m->n_times < 1 || m->n_times > PM_MAX_TIMES || m->n_bands < 1 || m->n_bands > PM_MAX_BANDS
-        || n_samples > 4096 || n_regions > MAX_REGIONS)
+        || (version == 1 && m->n_layers > 4) || n_samples > 4096 || n_regions > MAX_REGIONS)
         goto fail;
-    for (int i = 0; i < m->n_layers; i++) m->centre[i] = f32(&r);
+    for (int i = 0; version == 1 && i < m->n_layers; i++) m->centre[i] = f32(&r);
     for (int i = 0; i < m->n_times; i++) m->times[i] = f32(&r);
     for (int i = 0; i <= m->n_bands; i++) m->band_hz[i] = f32(&r);
 
     why = "out of memory";
     regions = malloc(sizeof *regions * (n_regions + 1));
     m->samples = calloc(n_samples + 1, sizeof *m->samples);
-    if (!regions || !m->samples) goto fail;
+    if (!regions || !m->samples || !pm_resampler_init(&rs, sample_rate)) goto fail;
     for (uint32_t i = 0; i < n_regions; i++) {
         region *g = &regions[i];
         g->layer = (uint8_t)u8(&r); g->lokey = (uint8_t)u8(&r);
@@ -343,22 +388,18 @@ pm_model *pm_model_load(const void *data, size_t size, double sample_rate, char 
     why = "damaged model file";
     for (uint32_t i = 0; i < n_samples; i++) {
         m->n_samples = (int)i + 1;
-        if (!read_sample(&r, m, &m->samples[i])) goto fail;
+        if (!read_sample(&r, m, &m->samples[i], &rs)) goto fail;
     }
 
     why = "out of memory";
     if (!build_noise(m)) goto fail;
     for (uint32_t i = 0; i < n_regions; i++) {
         const region *g = &regions[i];
-        if (g->layer >= m->n_layers || g->sample >= n_samples) { why = "damaged model file"; goto fail; }
-        for (int key = g->lokey; key <= g->hikey && key < PM_KEYS; key++) {
-            pm_program *p = &m->program[key][g->layer];
-            if (p->sample) continue;
-            double ratio = pow(2.0, (key - g->keycentre) / 12.0);
-            if (!build_program(m, p, &m->samples[g->sample], ratio, g->offset / m->source_rate)) goto fail;
-            m->damper_rate[key] = g->damper > 0 ? 6.9f / g->damper : 0;     /* -60 dB in `damper` s */
-        }
+        int bad_layer = version == 1 ? g->layer >= m->n_layers : g->layer < 1 || g->layer > 127;
+        if (bad_layer || g->sample >= n_samples) { why = "damaged model file"; goto fail; }
     }
+    for (int key = 0; key < PM_KEYS; key++)
+        if (!build_programs(m, regions, n_regions, key)) goto fail;
     for (int key = 0; key < PM_KEYS; key++)
         for (int l = 0; l + 1 < m->n_layers; l++) {
             pm_program *lo = &m->program[key][l], *hi = &m->program[key][l + 1];
@@ -369,11 +410,13 @@ pm_model *pm_model_load(const void *data, size_t size, double sample_rate, char 
         }
     if (!pm_resonance_build(m)) goto fail;
     free(regions);
+    pm_resampler_free(&rs);
     return m;
 
 fail:
     if (err && errlen) snprintf(err, errlen, "%s", why);
     free(regions);
+    pm_resampler_free(&rs);
     pm_model_free(m);
     return NULL;
 }
