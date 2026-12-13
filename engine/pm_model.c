@@ -167,6 +167,76 @@ static int build_noise(pm_model *m)
     return 1;
 }
 
+/* ---- spectral templates ---------------------------------------------------
+ * A frame of a mode is synthesised by inverse FFT from a few bins (FFT-1
+ * additive synthesis). The mode is windowed by a 4-term Blackman-Harris
+ * kernel, whose spectrum is compact enough for PM_TAPS bins (sidelobes
+ * below -92 dB); the engine then reshapes the middle half of the frame
+ * into a Hann window (model->shape), so that frames PM_HOP apart add up
+ * to the mode itself.
+ * The mode decays within the frame, so its bins depend on both its frequency
+ * and its decay: a 2-D family of templates. Since the kernel is a sum of
+ * cosines, each bin is a sum of geometric series and is computed exactly. */
+static const double kernel[4] = { 0.35875, -0.48829, 0.14128, -0.01168 };
+
+static void build_spectral(pm_model *m)
+{
+    for (int h = 1; h < PM_FFT; h <<= 1)            /* stage h starts at h - 1 */
+        for (int k = 0; k < h; k++) {
+            m->twiddle[0][h - 1 + k] = (float)cos(PI * k / h);
+            m->twiddle[1][h - 1 + k] = (float)sin(PI * k / h);
+        }
+    for (int i = 0; i < PM_FFT; i++) {
+        int r = 0;
+        for (int b = 1, x = i; b < PM_FFT; b <<= 1, x >>= 1) r = r << 1 | (x & 1);
+        m->bitrev[i] = (short)r;
+    }
+    for (int n = 0; n < PM_FFT; n++) {
+        double k = 0;
+        for (int i = 0; i < 4; i++) k += kernel[i] * cos(2 * PI * i * n / PM_FFT);
+        m->window[n] = (float)k;
+    }
+    for (int n = 0; n < 2 * PM_HOP; n++) {
+        double hann = 0.5 - 0.5 * cos(PI * n / PM_HOP), x = 2 * PI * (n + PM_HOP) / PM_FFT, k = 0;
+        for (int i = 0; i < 4; i++) k += kernel[i] * cos(i * x);
+        m->shape[n] = (float)(hann / k);
+    }
+}
+
+/* sum of q^n for n < PM_FFT, q = exp(-s + 2 pi i v / PM_FFT) */
+static void geometric(double s, double v, double *re, double *im)
+{
+    double qr = exp(-s) * cos(2 * PI * v / PM_FFT), qi = exp(-s) * sin(2 * PI * v / PM_FFT);
+    double nr = 1 - exp(-s * PM_FFT) * cos(2 * PI * v), ni = -exp(-s * PM_FFT) * sin(2 * PI * v);
+    double dr = 1 - qr, di = -qi, d = dr * dr + di * di;
+    if (d < 1e-24) { *re = PM_FFT; *im = 0; return; }
+    *re = (nr * dr + ni * di) / d;
+    *im = (ni * dr - nr * di) / d;
+}
+
+/* The bins of one frame of exp((-s + i w) (n - PM_HOP)) times the kernel, for a mode
+ * of `cycles` per sample decaying by `s` per sample, divided by PM_FFT for the inverse
+ * transform. Writes PM_TAPS complex values and returns the bin of the first. */
+int pm_spectral_taps(double cycles, double s, float *tap)
+{
+    double b = cycles * PM_FFT;
+    int first = (int)floor(b) - PM_TAPS / 2 + 1;
+    double ar = exp(s * PM_HOP) * cos(2 * PI * b * PM_HOP / PM_FFT) / PM_FFT;
+    double ai = -exp(s * PM_HOP) * sin(2 * PI * b * PM_HOP / PM_FFT) / PM_FFT;
+    for (int j = 0; j < PM_TAPS; j++) {
+        double v = b - (first + j), xr = 0, xi = 0, gr, gi;
+        for (int i = -3; i <= 3; i++) {             /* cos(i x) = (e^{i x} + e^{-i x}) / 2 */
+            double c = i ? 0.5 * kernel[i < 0 ? -i : i] : kernel[0];
+            geometric(s, v + i, &gr, &gi);
+            xr += c * gr;
+            xi += c * gi;
+        }
+        tap[2 * j] = (float)(ar * xr - ai * xi);
+        tap[2 * j + 1] = (float)(ar * xi + ai * xr);
+    }
+    return first;
+}
+
 /* ---- programs: a layer of a key -------------------------------------------- */
 static int build_program(pm_model *m, pm_program *g, const pm_sample *s, double ratio, double start)
 {
@@ -176,12 +246,14 @@ static int build_program(pm_model *m, pm_program *g, const pm_sample *s, double 
     int padded = (n + PM_LANES - 1) / PM_LANES * PM_LANES;
     if (padded == 0) padded = PM_LANES;
 
-    float *mem = calloc((size_t)padded * 11, sizeof *mem);
+    float *mem = calloc((size_t)padded * (13 + 2 * PM_TAPS + 1), sizeof *mem);
     if (!mem) return 0;
     g->sample = s; g->n = n; g->padded = padded; g->ratio = ratio; g->start = start;
-    float **slot[11] = { &g->cr, &g->ci, &g->aL_re, &g->aL_im, &g->aR_re, &g->aR_im,
-                         &g->z0_re, &g->z0_im, &g->life, &g->gain_up, &g->gain_down };
-    for (int k = 0; k < 11; k++) *slot[k] = mem + (size_t)k * padded;
+    float **slot[13] = { &g->cr, &g->ci, &g->aL_re, &g->aL_im, &g->aR_re, &g->aR_im,
+                         &g->z0_re, &g->z0_im, &g->life, &g->gain_up, &g->gain_down, &g->hr, &g->hi };
+    for (int k = 0; k < 13; k++) *slot[k] = mem + (size_t)k * padded;
+    g->tap = mem + (size_t)13 * padded;
+    g->bin = (int *)(g->tap + (size_t)2 * PM_TAPS * padded);
 
     for (int i = 0, j = 0; i < s->n_modes; i++) {
         double f = s->freq[i] * ratio;
@@ -189,6 +261,9 @@ static int build_program(pm_model *m, pm_program *g, const pm_sample *s, double 
         double sg = s->sigma[i] * ratio, w = 2 * PI * f / m->rate, r = exp(-sg / m->rate);
         g->cr[j] = (float)(r * cos(w));
         g->ci[j] = (float)(r * sin(w));
+        g->hr[j] = (float)(pow(r, PM_HOP) * cos(w * PM_HOP));
+        g->hi[j] = (float)(pow(r, PM_HOP) * sin(w * PM_HOP));
+        g->bin[j] = pm_spectral_taps(f / m->rate, sg / m->rate, g->tap + 2 * PM_TAPS * j);
         g->aL_re[j] = s->aL_re[i]; g->aL_im[j] = s->aL_im[i];
         g->aR_re[j] = s->aR_re[i]; g->aR_im[j] = s->aR_im[i];
         /* the phase at `start` is that of the untransposed recording */
@@ -393,6 +468,7 @@ pm_model *pm_model_load(const void *data, size_t size, double sample_rate, char 
 
     why = "out of memory";
     if (!build_noise(m)) goto fail;
+    build_spectral(m);
     for (uint32_t i = 0; i < n_regions; i++) {
         const region *g = &regions[i];
         int bad_layer = version == 1 ? g->layer >= m->n_layers : g->layer < 1 || g->layer > 127;
@@ -447,7 +523,10 @@ void pm_model_free(pm_model *m)
         free(m->samples[i].attack);
     }
     for (int k = 0; k < PM_KEYS; k++)
-        for (int l = 0; l < PM_MAX_LAYERS; l++) free(m->program[k][l].cr);
+        for (int l = 0; l < PM_MAX_LAYERS; l++) {
+            free(m->program[k][l].cr);
+            free(m->program[k][l].near);
+        }
     free(m->samples);
     free(m->noise);
     free(m);
