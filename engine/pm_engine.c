@@ -29,7 +29,7 @@ typedef struct {
     float level;                    /* peak of the last block */
     float noise_gain[PM_MAX_BANDS]; /* the low-pass's power gain in each noise band */
     int lowpass;
-    float b0, a1, a2, z1[2], z2[2]; /* soft-layer low-pass */
+    float b0, a1, a2, z1[2][2], z2[2][2];   /* soft-layer low-pass: [0] first hops' modes, [1] attack */
     float *fr, *fi;                 /* phasors at the next frame */
     float *p_re, *p_im, *q_re, *q_im;   /* amplitudes in the spectrum (voice_frame) */
     int64_t spectral;               /* the first frame (engine clock) with this voice */
@@ -221,7 +221,8 @@ void pm_engine_note_on(pm_engine *e, int key, int velocity)
         v->b0 = (float)((1 - cos(w0)) / 2 / a0);
         v->a1 = (float)(-2 * cos(w0) / a0);
         v->a2 = (float)((1 - alpha) / a0);
-        v->z1[0] = v->z1[1] = v->z2[0] = v->z2[1] = 0;
+        memset(v->z1, 0, sizeof v->z1);
+        memset(v->z2, 0, sizeof v->z2);
     }
     for (int b = 0; b < m->n_bands; b++) {          /* its power gain at the band's centre */
         float g = 1;
@@ -414,6 +415,22 @@ static void render_noise(pm_engine *e, float *left, float *right, int frames)
     }
 }
 
+static void lowpass(voice *v, int which, float *left, float *right, int frames)
+{                                                           /* transposed direct form II */
+    float *buf[2] = { left, right };
+    for (int c = 0; c < 2; c++) {
+        float z1 = v->z1[which][c], z2 = v->z2[which][c];
+        for (int n = 0; n < frames; n++) {
+            float x = buf[c][n], y = v->b0 * x + z1;
+            z1 = 2 * v->b0 * x - v->a1 * y + z2;
+            z2 = v->b0 * x - v->a2 * y;
+            buf[c][n] = y;
+        }
+        v->z1[which][c] = z1;
+        v->z2[which][c] = z2;
+    }
+}
+
 static void render_voice(pm_engine *e, voice *v, float *left, float *right, int frames)
 {
     const pm_model *m = e->m;
@@ -425,52 +442,44 @@ static void render_voice(pm_engine *e, voice *v, float *left, float *right, int 
 
     while (v->n_modes > 0 && p->life[v->n_modes - PM_LANES] < elapsed)   /* all of the group dead */
         v->n_modes -= PM_LANES;
-    if (e->clock < v->spectral + PM_HOP) {              /* the first hops, sample by sample, ... */
+    memset(l, 0, sizeof l);
+    memset(r, 0, sizeof r);
+    if (e->clock < v->spectral + PM_HOP) {              /* the first hops, sample by sample */
         render_modes(v, l, r, frames);
-        for (int n = 0; n < frames; n++) {              /* ... fading out as the frames fade in */
-            int64_t t = e->clock + n - v->spectral;
+        long ramp = (long)(RAMP_S * m->rate);
+        for (int n = 0; n < frames && v->age + n < ramp; n++) {
+            float g = (float)(v->age + n) / (float)ramp;
+            l[n] *= g;
+            r[n] *= g;
+        }
+        if (v->lowpass) lowpass(v, 0, l, r, frames);
+        for (int n = 0; n < frames; n++) {              /* fading out as the frames fade in (after the */
+            int64_t t = e->clock + n - v->spectral;     /* low-pass, which delays them) */
             if (t < 0) continue;
             float w = 0.5f + 0.5f * cosf((float)PI * (float)t / PM_HOP);
             l[n] *= w;
             r[n] *= w;
         }
-    } else {
-        memset(l, 0, sizeof l);
-        memset(r, 0, sizeof r);
-    }
-
-    long ramp = (long)(RAMP_S * m->rate);
-    for (int n = 0; n < frames && v->age + n < ramp; n++) {
-        float g = (float)(v->age + n) / (float)ramp;
-        l[n] *= g;
-        r[n] *= g;
     }
 
     /* stored hammer transient */
     const pm_sample *s = p->sample;
     double pos = p->start * m->rate + (double)v->age * p->ratio;
-    float ag = v->attack_gain * e->param[PM_PARAM_ATTACK];
-    for (int n = 0; n < frames; n++, pos += p->ratio) {
-        long i = (long)pos;
-        if (i + 1 >= s->attack_frames) break;
-        float x = (float)(pos - (double)i);
-        const float *a = s->attack + 2 * i;
-        l[n] += ag * (a[0] + x * (a[2] - a[0]));
-        r[n] += ag * (a[1] + x * (a[3] - a[1]));
-    }
-
-    if (v->lowpass) {                                       /* transposed direct form II */
-        float *buf[2] = { l, r };
-        for (int c = 0; c < 2; c++) {
-            float z1 = v->z1[c], z2 = v->z2[c];
-            for (int n = 0; n < frames; n++) {
-                float x = buf[c][n], y = v->b0 * x + z1;
-                z1 = 2 * v->b0 * x - v->a1 * y + z2;
-                z2 = v->b0 * x - v->a2 * y;
-                buf[c][n] = y;
-            }
-            v->z1[c] = z1;
-            v->z2[c] = z2;
+    if ((long)pos + 1 < s->attack_frames) {
+        float al[PM_BLOCK] = { 0 }, ar[PM_BLOCK] = { 0 };
+        float ag = v->attack_gain * e->param[PM_PARAM_ATTACK];
+        for (int n = 0; n < frames; n++, pos += p->ratio) {
+            long i = (long)pos;
+            if (i + 1 >= s->attack_frames) break;
+            float x = (float)(pos - (double)i);
+            const float *a = s->attack + 2 * i;
+            al[n] = ag * (a[0] + x * (a[2] - a[0]));
+            ar[n] = ag * (a[1] + x * (a[3] - a[1]));
+        }
+        if (v->lowpass) lowpass(v, 1, al, ar, frames);
+        for (int n = 0; n < frames; n++) {
+            l[n] += al[n];
+            r[n] += ar[n];
         }
     }
 
