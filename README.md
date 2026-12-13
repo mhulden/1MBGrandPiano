@@ -9,12 +9,12 @@ Click on the screenshot for a live demo of the player. Then click "Load splendid
 
 <a href="https://mhulden.github.io/1MBGrandPiano"><img src="images/pmod-player-screenshot.png" alt="The browser player: an 88-key keyboard with sound controls" width="50%"></a>
 
-The current main piano model file is just a hair over 1 MB (1,136,533 bytes). The player is 76K in Wasm.
+The current main piano model file is just a hair over 1 MB (1,136,533 bytes). The player is 81K in Wasm.
 
 
 ## Main approach
 
-A sampled piano is a large pile of recordings. The one used here,
+A sampled piano is a large pile of recordings. One of the ones used here,
 [SplendidGrandPiano](https://github.com/sfzinstruments/SplendidGrandPiano), has 226 of them (different
 keys, struck at four strengths), about 258 MB of uncompressed audio.
 
@@ -104,8 +104,7 @@ release and pedal noises and the soft and sostenuto pedals are missing, for exam
 - [engine/PMOD.md](engine/PMOD.md): the `.pmod` file format
 - [web/README.md](web/README.md): the browser player, and how to run it yourself
 
-The piano samples come from [SplendidGrandPiano](https://github.com/sfzinstruments/SplendidGrandPiano),
-whose README gives them as public domain samples by AKAI.
+The piano samples come from [SplendidGrandPiano](https://github.com/sfzinstruments/SplendidGrandPiano), and [Salamander Grand Piano](https://sfzinstruments.github.io/pianos/salamander/).
 
 ## Files
 
