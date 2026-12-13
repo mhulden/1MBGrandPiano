@@ -31,8 +31,10 @@ typedef struct {
     float noise_amp[2][PM_MAX_BANDS];
     int lowpass;
     float b0, a1, a2, z1[2], z2[2]; /* soft-layer low-pass */
-    float *ola[4];                  /* spectral frames: left and right ready, left and right tails */
-    int hop_pos;                    /* next ready sample */
+    float *fr, *fi;                 /* phasors at the next frame */
+    float *p_re, *p_im, *q_re, *q_im;   /* amplitudes in the spectrum (voice_frame) */
+    int64_t spectral;               /* the first frame (engine clock) with this voice */
+    float frame_level;              /* bound on the modes' peak in the last frame */
     float *mem;
 } voice;
 
@@ -46,10 +48,13 @@ struct pm_engine {
     pm_resonance res;
     float res_gain;                 /* follows the switch and level without clicks */
     char held[PM_KEYS];             /* key physically down */
-    char has_own[PM_KEYS];          /* this block: the key has voices ... */
-    float own[PM_KEYS][PM_BLOCK];   /* ... and this is their mono sum */
-    float bus[PM_BLOCK];            /* all voices, what drives the open strings */
-    float fft_re[PM_FFT + 2 * PM_TAPS], fft_im[PM_FFT + 2 * PM_TAPS];  /* bins -PM_TAPS ... */
+    int64_t clock;                  /* samples rendered */
+    float spec_re[PM_FFT + 2 * PM_TAPS], spec_im[PM_FFT + 2 * PM_TAPS];  /* a frame, bins -PM_TAPS ... */
+    float ola[4][PM_HOP];           /* frames: left and right ready, left and right tails */
+    float direct[PM_FFT];           /* the voices' direct sound, mono: the last PM_FFT samples, a ring */
+    float mono[2 * (PM_FFT / 2 + 2 * PM_TAPS)];     /* what the strings hear: the voices' frame ... */
+    float heard[2 * (PM_FFT / 2 + 2 * PM_TAPS)];    /* ... and their direct sound (bins -PM_TAPS ...) */
+    char young[PM_KEYS];            /* the key's attack is still in `direct` */
 };
 
 pm_engine *pm_engine_create(const pm_model *m, int max_voices)
@@ -74,12 +79,11 @@ pm_engine *pm_engine_create(const pm_model *m, int max_voices)
     for (int i = 0; i < e->n_voices; i++) {
         voice *v = &e->v[i];
         size_t n = (size_t)m->max_padded;
-        v->mem = calloc(6 * n + 4 * PM_HOP, sizeof *v->mem);
+        v->mem = calloc(12 * n, sizeof *v->mem);
         if (!v->mem) goto fail;
-        v->re = v->mem;           v->im = v->mem + n;
-        v->aL_re = v->mem + 2 * n; v->aL_im = v->mem + 3 * n;
-        v->aR_re = v->mem + 4 * n; v->aR_im = v->mem + 5 * n;
-        for (int c = 0; c < 4; c++) v->ola[c] = v->mem + 6 * n + c * PM_HOP;
+        float **slot[12] = { &v->re, &v->im, &v->aL_re, &v->aL_im, &v->aR_re, &v->aR_im,
+                             &v->fr, &v->fi, &v->p_re, &v->p_im, &v->q_re, &v->q_im };
+        for (int k = 0; k < 12; k++) *slot[k] = v->mem + (size_t)k * n;
     }
     return e;
 fail:
@@ -120,67 +124,6 @@ static void inverse_fft(float *restrict re, float *restrict im, const pm_model *
                 bi[k] = dr * wi[k] + di * wr[k];
             }
         }
-    }
-}
-
-/* The next frame of a voice's modes. Left + i right is P u + Q conj(u) for a mode
- * with phasor u, P = (aL + i aR) / 2 and Q = (conj aL + i conj aR) / 2, so each mode
- * adds its template T scaled by P u at its frequency, and conj(T) scaled by Q conj(u)
- * at minus its frequency. Then the phasors move on by one hop. */
-static void spectral_frame(pm_engine *e, voice *v)
-{
-    const pm_model *m = e->m;
-    const pm_program *p = v->near_prog;
-    float *yr = e->fft_re + PM_TAPS, *yi = e->fft_im + PM_TAPS;
-    memset(e->fft_re, 0, sizeof e->fft_re);
-    memset(e->fft_im, 0, sizeof e->fft_im);
-    int live = v->n_modes < p->n ? v->n_modes : p->n;
-    for (int k = 0; k < live; k++) {
-        float zr = v->re[k], zi = v->im[k];
-        float p_re = 0.5f * (v->aL_re[k] - v->aR_im[k]), p_im = 0.5f * (v->aL_im[k] + v->aR_re[k]);
-        float q_re = 0.5f * (v->aL_re[k] + v->aR_im[k]), q_im = 0.5f * (v->aR_re[k] - v->aL_im[k]);
-        float ar = p_re * zr - p_im * zi, ai = p_re * zi + p_im * zr;    /* P u */
-        float br = q_re * zr + q_im * zi, bi = q_im * zr - q_re * zi;    /* Q conj(u) */
-        const float *t = p->tap + 2 * PM_TAPS * k;
-        float *ur = yr + p->bin[k], *ui = yi + p->bin[k];               /* + frequency */
-        float *dr = yr + PM_FFT - p->bin[k], *di = yi + PM_FFT - p->bin[k];   /* - frequency */
-        #pragma omp simd
-        for (int j = 0; j < PM_TAPS; j++) {
-            float tr = t[2 * j], ti = t[2 * j + 1];
-            ur[j] += ar * tr - ai * ti;
-            ui[j] += ar * ti + ai * tr;
-            dr[-j] += br * tr + bi * ti;
-            di[-j] += bi * tr - br * ti;
-        }
-        v->re[k] = zr * p->hr[k] - zi * p->hi[k];
-        v->im[k] = zr * p->hi[k] + zi * p->hr[k];
-    }
-    for (int j = 1; j <= PM_TAPS; j++) {        /* bins written past either end wrap round */
-        yr[PM_FFT - j] += yr[-j]; yi[PM_FFT - j] += yi[-j];
-        yr[j - 1] += yr[PM_FFT + j - 1]; yi[j - 1] += yi[PM_FFT + j - 1];
-    }
-    inverse_fft(yr, yi, m);
-    const short *at = m->bitrev;
-    for (int n = 0; n < PM_HOP; n++) {          /* overlap-add the middle half */
-        v->ola[0][n] = v->ola[2][n] + m->shape[n] * yr[at[PM_HOP + n]];
-        v->ola[1][n] = v->ola[3][n] + m->shape[n] * yi[at[PM_HOP + n]];
-        v->ola[2][n] = m->shape[PM_HOP + n] * yr[at[2 * PM_HOP + n]];
-        v->ola[3][n] = m->shape[PM_HOP + n] * yi[at[2 * PM_HOP + n]];
-    }
-}
-
-static void render_spectral(pm_engine *e, voice *v, float *left, float *right, int frames)
-{
-    for (int done = 0; done < frames; ) {
-        if (v->hop_pos == PM_HOP) {
-            spectral_frame(e, v);
-            v->hop_pos = 0;
-        }
-        int n = frames - done < PM_HOP - v->hop_pos ? frames - done : PM_HOP - v->hop_pos;
-        memcpy(left + done, v->ola[0] + v->hop_pos, sizeof *left * (size_t)n);
-        memcpy(right + done, v->ola[1] + v->hop_pos, sizeof *right * (size_t)n);
-        v->hop_pos += n;
-        done += n;
     }
 }
 
@@ -270,10 +213,9 @@ void pm_engine_note_on(pm_engine *e, int key, int velocity)
         }
     }
     v->attack_gain = before > 0 ? sqrtf(after / before) : 1;
-    spectral_frame(e, v);           /* frame 0, for the second half of its window, ... */
-    memcpy(v->re, p->z0_re, sizeof *v->re * (size_t)p->padded);
-    memcpy(v->im, p->z0_im, sizeof *v->im * (size_t)p->padded);
-    v->hop_pos = PM_HOP;            /* ... while render_modes plays the first hop */
+    int64_t faded = e->clock + (int64_t)(RAMP_S * m->rate);       /* render_modes plays the fade-in */
+    v->spectral = (faded + PM_HOP - 1) / PM_HOP * PM_HOP;           /* ... and until the next frame */
+    v->frame_level = 0;
     v->noise_pos[0] = next_random(e);
     v->noise_pos[1] = next_random(e);
     memset(v->noise_amp, 0, sizeof v->noise_amp);
@@ -289,6 +231,24 @@ void pm_engine_note_on(pm_engine *e, int key, int velocity)
         v->a1 = (float)(-2 * cos(w0) / a0);
         v->a2 = (float)((1 - alpha) / a0);
         v->z1[0] = v->z1[1] = v->z2[0] = v->z2[1] = 0;
+    }
+    /* the modes' amplitudes in the spectrum, P = (aL + i aR) / 2 and Q = (conj aL + i conj aR) / 2,
+     * times the low-pass's response to the mode (H at z = cr + i ci for P, conj H for Q) */
+    for (int k = 0; k < p->padded; k++) {
+        float hr = 1, hi = 0;
+        float c2 = p->cr[k] * p->cr[k] + p->ci[k] * p->ci[k];
+        if (v->lowpass && c2 > 0) {
+            float zr = p->cr[k] / c2, zi = -p->ci[k] / c2;                      /* 1 / z */
+            float z2r = zr * zr - zi * zi, z2i = 2 * zr * zi;
+            float nr = v->b0 * (1 + 2 * zr + z2r), ni = v->b0 * (2 * zi + z2i);
+            float dr = 1 + v->a1 * zr + v->a2 * z2r, di = v->a1 * zi + v->a2 * z2i, d = dr * dr + di * di;
+            hr = (nr * dr + ni * di) / d;
+            hi = (ni * dr - nr * di) / d;
+        }
+        float pr = 0.5f * (v->aL_re[k] - v->aR_im[k]), pi_ = 0.5f * (v->aL_im[k] + v->aR_re[k]);
+        float qr = 0.5f * (v->aL_re[k] + v->aR_im[k]), qi = 0.5f * (v->aR_re[k] - v->aL_im[k]);
+        v->p_re[k] = hr * pr - hi * pi_; v->p_im[k] = hr * pi_ + hi * pr;
+        v->q_re[k] = hr * qr + hi * qi;  v->q_im[k] = hr * qi - hi * qr;
     }
 }
 
@@ -317,6 +277,8 @@ void pm_engine_reset(pm_engine *e)
     memset(e->held, 0, sizeof e->held);
     for (int i = 0; i < e->n_voices; i++) e->v[i].active = 0;
     pm_resonance_clear(&e->res);
+    memset(e->ola, 0, sizeof e->ola);
+    memset(e->direct, 0, sizeof e->direct);
 }
 
 void pm_engine_set_param(pm_engine *e, pm_param p, float value)
@@ -356,7 +318,7 @@ static float pedal_hold(float p)
     return 0.3f + (p - 0.50f) / 0.075f * 0.1f;
 }
 
-/* The modes sample by sample, for a voice's first hop (after that, spectral_frame).
+/* The modes sample by sample, until a voice is in the frames (after that, voice_frame).
  * Each group of PM_LANES modes is advanced together so that the compiler can use
  * SIMD; their outputs are summed per lane and added up at the end. */
 static void render_modes(voice *v, float *restrict left, float *restrict right, int frames)
@@ -446,9 +408,19 @@ static void render_voice(pm_engine *e, voice *v, float *left, float *right, int 
 
     while (v->n_modes > 0 && p->life[v->n_modes - PM_LANES] < elapsed)   /* all of the group dead */
         v->n_modes -= PM_LANES;
-    int head = v->age < PM_HOP ? (int)(PM_HOP - v->age < frames ? PM_HOP - v->age : frames) : 0;
-    if (head) render_modes(v, l, r, head);              /* the first hop, sample by sample */
-    if (head < frames) render_spectral(e, v, l + head, r + head, frames - head);
+    if (e->clock < v->spectral + PM_HOP) {              /* the first hops, sample by sample, ... */
+        render_modes(v, l, r, frames);
+        for (int n = 0; n < frames; n++) {              /* ... fading out as the frames fade in */
+            int64_t t = e->clock + n - v->spectral;
+            if (t < 0) continue;
+            float w = 0.5f + 0.5f * cosf((float)PI * (float)t / PM_HOP);
+            l[n] *= w;
+            r[n] *= w;
+        }
+    } else {
+        memset(l, 0, sizeof l);
+        memset(r, 0, sizeof r);
+    }
 
     long ramp = (long)(RAMP_S * m->rate);
     for (int n = 0; n < frames && v->age + n < ramp; n++) {
@@ -496,74 +468,171 @@ static void render_voice(pm_engine *e, voice *v, float *left, float *right, int 
     float tail = past <= 0 ? 1 : past < (float)TAIL_S ? 1 - past / (float)TAIL_S : 0;
     float g0 = v->env * v->gain * tail, g1 = next * v->gain * tail;
     float step = (g1 - g0) / (float)frames, peak = 0;
-    float *own = e->own[v->key];
-    if (!e->has_own[v->key]) {
-        memset(own, 0, sizeof e->own[0]);
-        e->has_own[v->key] = 1;
-    }
+    float *direct = e->direct + e->clock % PM_FFT;
     for (int n = 0; n < frames; n++) {
         float g = (g0 + step * (float)n) * e->param[PM_PARAM_GAIN];
         float a = g * l[n], b = g * r[n];
-        float mono = (g0 + step * (float)n) * 0.5f * (l[n] + r[n]);
-        own[n] += mono;
-        e->bus[n] += mono;
+        direct[n] += (g0 + step * (float)n) * 0.5f * (l[n] + r[n]);
         left[n] += a;
         right[n] += b;
         float mag = (g0 + step * (float)n) * (fabsf(l[n]) + fabsf(r[n]));   /* before output gain */
         peak = mag > peak ? mag : peak;
     }
     v->env = next;
-    v->level = peak;
+    v->level = peak + v->frame_level;
     v->age += frames;
-    if (next < 1e-4f || tail <= 0 || (elapsed > 0.2f && peak < 2e-6f)) v->active = 0;
+    if (next < 1e-4f || tail <= 0 || (elapsed > 0.2f && v->level < 2e-6f)) v->active = 0;
 }
 
-static void render_resonance(pm_engine *e, float *left, float *right, int frames)
+/* ---- frames: all voices and strings in one spectrum ------------------------ */
+
+/* A voice's modes into the frame's spectrum. Left + i right is P u + Q conj(u) for a
+ * mode with phasor u, so each mode adds its template scaled by P u at its frequency and,
+ * conjugated, by Q conj(u) at minus it. With `strings`, the mode's share of its key's
+ * strings' drive is noted, to be taken out again. Then the phasors move on by one hop. */
+static void voice_frame(pm_engine *e, voice *v, float *yr, float *yi, int strings)
 {
     const pm_model *m = e->m;
-    float target = e->param[PM_PARAM_RESONANCE] >= 0.5f ? fmaxf(e->param[PM_PARAM_RESONANCE_LEVEL], 0) : 0;
-    float from = e->res_gain;
-    if (from == 0 && target == 0) return;               /* off: costs nothing */
-    float most = (float)frames / (float)(SWITCH_S * m->rate);
-    float to = target > from + most ? from + most : target < from - most ? from - most : target;
-    e->res_gain = to;
+    const pm_program *p = v->near_prog;
+    if (e->clock == v->spectral) {              /* the handover from render_modes */
+        memcpy(v->fr, v->re, sizeof *v->fr * (size_t)p->padded);
+        memcpy(v->fi, v->im, sizeof *v->fi * (size_t)p->padded);
+    }
+    /* the envelope at the frame's centre, assuming the dampers stay as they are */
+    float rate = (float)m->rate, decay = v->kill_rate;
+    if (!v->key_down)
+        decay += m->damper_rate[v->key] * e->param[PM_PARAM_DAMPER] * (1 - pedal_hold(e->pedal));
+    float past = (float)(p->start + (v->age + PM_HOP) / rate * p->ratio) - (float)p->sample->seconds;
+    float tail = past <= 0 ? 1 : past < (float)TAIL_S ? 1 - past / (float)TAIL_S : 0;
+    float g = v->gain * tail * v->env * expf(-decay * PM_HOP / rate);
+    int live = v->n_modes < p->n ? v->n_modes : p->n;
 
-    float l[PM_BLOCK], r[PM_BLOCK], drive[PM_BLOCK];
-    memset(l, 0, sizeof l);
-    memset(r, 0, sizeof r);
-    float hold = pedal_hold(e->pedal);
-    for (int k = 0; k < PM_KEYS; k++) {
-        float damper = m->damper_rate[k];
-        float open = e->held[k] || damper <= 0 ? 1 : hold;
-        float damping = e->held[k] ? 0 : damper * e->param[PM_PARAM_DAMPER] * (1 - hold);
-        const float *x = e->bus;
-        if (e->has_own[k]) {                            /* a string does not drive itself */
-            for (int n = 0; n < frames; n++) drive[n] = e->bus[n] - e->own[k][n];
-            x = drive;
+    const pm_bank *b = &m->bank[v->key];
+    for (int k = 0; strings && k < b->n; k++)
+        for (int j = p->near_start[k]; j < p->near_start[k + 1]; j++) {
+            const pm_near *x = &p->near[j];
+            int i = x->mode;
+            if (i >= live) continue;
+            /* w = A u / 2, A = ((1 - i) P + (1 + i) conj Q) / 2 the mode's mono amplitude */
+            float ar = 0.25f * (v->p_re[i] + v->p_im[i] + v->q_re[i] + v->q_im[i]);
+            float ai = 0.25f * (v->p_im[i] - v->p_re[i] + v->q_re[i] - v->q_im[i]);
+            float ur = g * v->fr[i], ui = g * v->fi[i];
+            float wr = ar * ur - ai * ui, wi = ar * ui + ai * ur;
+            e->res.own_re[v->key][k] += wr * x->c_re - wi * x->c_im + wr * x->m_re + wi * x->m_im;
+            e->res.own_im[v->key][k] += wr * x->c_im + wi * x->c_re + wr * x->m_im - wi * x->m_re;
         }
-        pm_resonance_key(m, &e->res, k, x, open, damping, l, r, frames);
+
+    float level = 0;
+    for (int k = 0; k < live; k++) {
+        float zr = g * v->fr[k], zi = g * v->fi[k];
+        float pr = v->p_re[k], pi_ = v->p_im[k], qr = v->q_re[k], qi = v->q_im[k];
+        pm_add_template(yr, yi, p->tap + 2 * PM_TAPS * k, p->bin[k],
+                        pr * zr - pi_ * zi, pr * zi + pi_ * zr,      /* P u */
+                        qr * zr + qi * zi, qi * zr - qr * zi);       /* Q conj(u) */
+        level += (fabsf(pr) + fabsf(pi_) + fabsf(qr) + fabsf(qi)) * (fabsf(zr) + fabsf(zi));
+        float x = v->fr[k] * p->hr[k] - v->fi[k] * p->hi[k];
+        v->fi[k] = v->fr[k] * p->hi[k] + v->fi[k] * p->hr[k];
+        v->fr[k] = x;
     }
-    float step = (to - from) / (float)frames, gain = e->param[PM_PARAM_GAIN];
-    for (int n = 0; n < frames; n++) {
-        float g = (from + step * (float)n) * gain;
-        left[n] += g * l[n];
-        right[n] += g * r[n];
+    v->frame_level = 2 * level;
+}
+
+static void fold(float *y)                      /* bins written past either end wrap round */
+{
+    for (int j = 1; j <= PM_TAPS; j++) {
+        y[PM_FFT - j] += y[-j];
+        y[j - 1] += y[PM_FFT + j - 1];
+        y[-j] = y[PM_FFT + j - 1] = 0;
     }
-    if (to == 0) pm_resonance_clear(&e->res);           /* faded out: forget the strings */
+}
+
+/* The next frame: what the strings hear, the voices' modes, the strings, and the
+ * inverse FFT into the overlap-add. */
+static void engine_frame(pm_engine *e)
+{
+    const pm_model *m = e->m;
+    float *yr = e->spec_re + PM_TAPS, *yi = e->spec_im + PM_TAPS;
+    float target = e->param[PM_PARAM_RESONANCE] >= 0.5f ? fmaxf(e->param[PM_PARAM_RESONANCE_LEVEL], 0) : 0;
+    int strings = target > 0 || e->res_gain > 0;
+
+    if (strings) {                              /* the direct sound's spectrum, the last PM_FFT samples */
+        int at = (int)(e->clock % PM_FFT);
+        for (int n = 0; n < PM_FFT; n++) {
+            yr[n] = m->window[n] * e->direct[(at + n) & (PM_FFT - 1)];
+            yi[n] = 0;
+        }
+        inverse_fft(yr, yi, m);                 /* of a real signal: the conjugate of the FFT */
+        for (int b = -PM_TAPS; b < PM_FFT / 2 + PM_TAPS; b++) {
+            int i = m->bitrev[b & (PM_FFT - 1)];
+            e->heard[2 * (b + PM_TAPS)] = yr[i];
+            e->heard[2 * (b + PM_TAPS) + 1] = -yi[i];
+        }
+        memset(e->res.own_re, 0, sizeof e->res.own_re);
+        memset(e->res.own_im, 0, sizeof e->res.own_im);
+        memset(e->young, 0, sizeof e->young);
+    }
+
+    memset(e->spec_re, 0, sizeof e->spec_re);
+    memset(e->spec_im, 0, sizeof e->spec_im);
+    int64_t young = (int64_t)(ATTACK_S * m->rate) + PM_FFT;
+    for (int i = 0; i < e->n_voices; i++) {
+        voice *v = &e->v[i];
+        if (!v->active) continue;
+        if (v->age < young) e->young[v->key] = 1;
+        if (e->clock >= v->spectral) voice_frame(e, v, yr, yi, strings);
+    }
+    fold(yr);
+    fold(yi);
+
+    if (strings) {
+        for (int b = -PM_TAPS; b < PM_FFT / 2 + PM_TAPS; b++) {    /* mono = (left + right) / 2 */
+            int i = b & (PM_FFT - 1), j = -b & (PM_FFT - 1);
+            float ur = yr[i], ui = yi[i], wr = yr[j], wi = -yi[j];   /* Y[b], conj Y[-b] */
+            e->mono[2 * (b + PM_TAPS)] = 0.25f * (ur + ui + wr - wi);
+            e->mono[2 * (b + PM_TAPS) + 1] = 0.25f * (ui - ur + wr + wi);
+        }
+        float from = e->res_gain, most = (float)PM_HOP / (float)(SWITCH_S * m->rate);
+        float to = target > from + most ? from + most : target < from - most ? from - most : target;
+        float hold = pedal_hold(e->pedal);
+        for (int k = 0; k < PM_KEYS; k++) {
+            float damper = m->damper_rate[k];
+            float open = e->held[k] || damper <= 0 ? 1 : hold;
+            float damping = e->held[k] ? 0 : damper * e->param[PM_PARAM_DAMPER] * (1 - hold);
+            pm_resonance_frame(m, &e->res, k, open, damping, !e->young[k], to, e->mono, e->heard, yr, yi);
+        }
+        fold(yr);
+        fold(yi);
+        e->res_gain = to;
+        if (to == 0) pm_resonance_clear(&e->res);           /* faded out: forget the strings */
+    }
+
+    inverse_fft(yr, yi, m);
+    const short *at = m->bitrev;
+    for (int n = 0; n < PM_HOP; n++) {          /* overlap-add the middle half */
+        e->ola[0][n] = e->ola[2][n] + m->shape[n] * yr[at[PM_HOP + n]];
+        e->ola[1][n] = e->ola[3][n] + m->shape[n] * yi[at[PM_HOP + n]];
+        e->ola[2][n] = m->shape[PM_HOP + n] * yr[at[2 * PM_HOP + n]];
+        e->ola[3][n] = m->shape[PM_HOP + n] * yi[at[2 * PM_HOP + n]];
+    }
 }
 
 void pm_engine_render(pm_engine *e, float *left, float *right, int frames)
 {
-    if (frames <= 0) return;
-    memset(left, 0, sizeof *left * (size_t)frames);
-    memset(right, 0, sizeof *right * (size_t)frames);
-    for (int done = 0; done < frames; ) {
-        int n = frames - done < PM_BLOCK ? frames - done : PM_BLOCK;
-        memset(e->bus, 0, sizeof e->bus);
-        memset(e->has_own, 0, sizeof e->has_own);
+    float gain = e->param[PM_PARAM_GAIN];
+    for (int done = 0; done < frames; ) {       /* blocks never cross a multiple of PM_BLOCK */
+        int n = frames - done, room = PM_BLOCK - (int)(e->clock % PM_BLOCK);
+        if (n > room) n = room;
+        if (e->clock % PM_HOP == 0) engine_frame(e);
+        float *l = left + done, *r = right + done;
+        const float *fl = e->ola[0] + e->clock % PM_HOP, *fr = e->ola[1] + e->clock % PM_HOP;
+        for (int k = 0; k < n; k++) {
+            l[k] = gain * fl[k];
+            r[k] = gain * fr[k];
+        }
+        memset(e->direct + e->clock % PM_FFT, 0, sizeof *e->direct * (size_t)n);
         for (int i = 0; i < e->n_voices; i++)
-            if (e->v[i].active) render_voice(e, &e->v[i], left + done, right + done, n);
-        render_resonance(e, left + done, right + done, n);
+            if (e->v[i].active) render_voice(e, &e->v[i], l, r, n);
+        e->clock += n;
         done += n;
     }
 }

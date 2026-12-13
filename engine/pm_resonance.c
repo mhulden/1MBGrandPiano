@@ -5,7 +5,15 @@
  * bank is "open" while its key is held, while the pedal is down, or always if
  * the key has no damper. Open banks are driven by the sound of all *other* keys
  * (a string's own sound is already in its voice). The output is not fed back,
- * so this cannot become unstable. */
+ * so this cannot become unstable.
+ *
+ * The strings are narrow (at most 2.5 Hz) and change little within a frame, so
+ * they run once per frame, inside the engine's spectrum: a string's drive is the
+ * projection of the voices' frame on the string's own template (the modes), plus
+ * that of the voices' direct sound (attacks, noise, first hops), and the string
+ * then adds its template like a mode. A key's own modes are taken out again
+ * exactly, from their overlap with its strings (pm_near), and its direct sound
+ * by not listening to it while the key's attack is still in that window. */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,8 +34,52 @@ static int by_amp(const void *a, const void *b)
     return d > 0 ? 1 : d < 0 ? -1 : 0;
 }
 
+/* overlap of templates t (from bin tb) and u (from ub), u conjugated; with mirror,
+ * t's image at minus its frequency (conjugated) instead of t */
+static void overlap(const float *t, int tb, const float *u, int ub, int mirror, float *re, float *im)
+{
+    double sr = 0, si = 0;
+    for (int j = 0; j < PM_TAPS; j++) {
+        int at = (mirror ? -(tb + j) : tb + j) - ub;
+        if (at < 0 || at >= PM_TAPS) continue;
+        double ar = t[2 * j], ai = mirror ? -t[2 * j + 1] : t[2 * j + 1];
+        double br = u[2 * at], bi = -u[2 * at + 1];
+        sr += ar * br - ai * bi;
+        si += ar * bi + ai * br;
+    }
+    *re = (float)sr;
+    *im = (float)si;
+}
+
+/* the modes of program p that reach the strings of bank b */
+static int find_near(pm_program *p, const pm_bank *b)
+{
+    int count = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        count = 0;
+        for (int k = 0; k < b->n; k++) {
+            p->near_start[k] = count;
+            for (int j = 0; j < p->n; j++) {
+                int apart = p->bin[j] - b->bin[k];
+                if ((apart >= PM_TAPS || apart <= -PM_TAPS) && p->bin[j] + b->bin[k] > 0) continue;
+                pm_near x = { j, 0, 0, 0, 0 };
+                overlap(p->tap + 2 * PM_TAPS * j, p->bin[j], b->tap[k], b->bin[k], 0, &x.c_re, &x.c_im);
+                overlap(p->tap + 2 * PM_TAPS * j, p->bin[j], b->tap[k], b->bin[k], 1, &x.m_re, &x.m_im);
+                if (x.c_re == 0 && x.c_im == 0 && x.m_re == 0 && x.m_im == 0) continue;
+                if (pass) p->near[count] = x;
+                count++;
+            }
+        }
+        for (int k = b->n; k <= PM_PARTIALS; k++) p->near_start[k] = count;
+        if (!pass && !(p->near = malloc(sizeof *p->near * (size_t)(count + 1)))) return 0;
+    }
+    return 1;
+}
+
 int pm_resonance_build(pm_model *m)
 {
+    double power = 0;                           /* sum of the kernel squared */
+    for (int n = 0; n < PM_FFT; n++) power += (double)m->window[n] * m->window[n];
     for (int key = 0; key < PM_KEYS; key++) {
         const pm_program *p = NULL;
         for (int l = m->n_layers - 2; l >= 0 && !p; l--)       /* a medium-loud layer */
@@ -66,14 +118,19 @@ int pm_resonance_build(pm_model *m)
             double r = exp(-sigma / m->rate), w = 2 * PI * all[i].f / m->rate;
             double couple = COUPLING / m->rate * sqrt(all[i].amp / all[0].amp);
             b->freq[b->n] = (float)all[i].f;
-            b->cr[b->n] = (float)(r * cos(w));
-            b->ci[b->n] = (float)(r * sin(w));
-            b->in[b->n] = (float)couple;
+            b->hr[b->n] = (float)(pow(r, PM_HOP) * cos(w * PM_HOP));
+            b->hi[b->n] = (float)(pow(r, PM_HOP) * sin(w * PM_HOP));
+            b->couple[b->n] = (float)(couple * PM_HOP * PM_FFT / power);
+            b->late_re[b->n] = (float)(cos(3 * PM_HOP * w) / PM_FFT);
+            b->late_im[b->n] = (float)(sin(3 * PM_HOP * w) / PM_FFT);
             b->outL[b->n] = (float)(all[i].aL / all[i].amp);
             b->outR[b->n] = (float)(all[i].aR / all[i].amp);
+            b->bin[b->n] = pm_spectral_taps(all[i].f / m->rate, sigma / m->rate, b->tap[b->n]);
             b->n++;
         }
         free(all);
+        for (int l = 0; l < m->n_layers; l++)
+            if (m->program[key][l].sample && !find_near(&m->program[key][l], b)) return 0;
     }
     return 1;
 }
@@ -86,49 +143,40 @@ void pm_resonance_clear(pm_resonance *res)
     memset(res->ringing, 0, sizeof res->ringing);
 }
 
-/* Drive one key's bank for `frames` samples and add its sound to left/right.
- * `open` is how far the damper is lifted (0..1), `damping` the extra decay rate. */
-void pm_resonance_key(const pm_model *m, pm_resonance *res, int key, const float *drive,
-                      float open, float damping, float *left, float *right, int frames)
+/* One frame of one key's bank. `mono` and `heard` are the spectra (complex pairs from
+ * bin -PM_TAPS) of the voices' frame and of their direct sound; `direct` says whether
+ * this key may listen to the latter. Adds the strings, `gain` times, to yr and yi. */
+void pm_resonance_frame(const pm_model *m, pm_resonance *res, int key, float open, float damping,
+                        int direct, float gain, const float *mono, const float *heard, float *yr, float *yi)
 {
     const pm_bank *b = &m->bank[key];
     if (!b->n || (open <= 0 && !res->ringing[key])) return;
-    float shrink = expf(-damping / (float)m->rate);
-    float accL[PM_BLOCK][PM_LANES], accR[PM_BLOCK][PM_LANES], u[PM_BLOCK];
-    memset(accL, 0, sizeof(accL[0]) * (size_t)frames);
-    memset(accR, 0, sizeof(accR[0]) * (size_t)frames);
-    for (int n = 0; n < frames; n++) u[n] = open * drive[n];
-
-    float level = 0;
-    for (int g = 0; g < PM_PARTIALS; g += PM_LANES) {
-        if (g >= b->n) break;
-        float re[PM_LANES], im[PM_LANES], cr[PM_LANES], ci[PM_LANES];
-        float in[PM_LANES], ol[PM_LANES], orr[PM_LANES];
-        memcpy(re, res->re[key] + g, sizeof re);
-        memcpy(im, res->im[key] + g, sizeof im);
-        for (int k = 0; k < PM_LANES; k++) { cr[k] = shrink * b->cr[g + k]; ci[k] = shrink * b->ci[g + k]; }
-        memcpy(in, b->in + g, sizeof in);
-        memcpy(ol, b->outL + g, sizeof ol);
-        memcpy(orr, b->outR + g, sizeof orr);
-        for (int n = 0; n < frames; n++) {
-            #pragma omp simd
-            for (int k = 0; k < PM_LANES; k++) {
-                float x = re[k] * cr[k] - im[k] * ci[k] + in[k] * u[n];
-                im[k] = re[k] * ci[k] + im[k] * cr[k];
-                re[k] = x;
-                accL[n][k] += ol[k] * x;
-                accR[n][k] += orr[k] * x;
-            }
+    float shrink = expf(-damping * PM_HOP / (float)m->rate), level = 0;
+    for (int k = 0; k < b->n; k++) {
+        const float *t = b->tap[k];
+        const float *x = mono + 2 * (b->bin[k] + PM_TAPS), *h = heard + 2 * (b->bin[k] + PM_TAPS);
+        float dr = -res->own_re[key][k], di = -res->own_im[key][k], hr = 0, hi = 0;
+        for (int j = 0; j < PM_TAPS; j++) {     /* projections on the string's template */
+            dr += x[2 * j] * t[2 * j] + x[2 * j + 1] * t[2 * j + 1];
+            di += x[2 * j + 1] * t[2 * j] - x[2 * j] * t[2 * j + 1];
+            hr += h[2 * j] * t[2 * j] + h[2 * j + 1] * t[2 * j + 1];
+            hi += h[2 * j + 1] * t[2 * j] - h[2 * j] * t[2 * j + 1];
         }
-        memcpy(res->re[key] + g, re, sizeof re);
-        memcpy(res->im[key] + g, im, sizeof im);
-        for (int k = 0; k < PM_LANES; k++) level = fmaxf(level, fabsf(re[k]) + fabsf(im[k]));
-    }
-    for (int n = 0; n < frames; n++) {
-        float l = 0, r = 0;
-        for (int k = 0; k < PM_LANES; k++) { l += accL[n][k]; r += accR[n][k]; }
-        left[n] += l;
-        right[n] += r;
+        if (direct) {
+            dr += hr * b->late_re[k] - hi * b->late_im[k];
+            di += hr * b->late_im[k] + hi * b->late_re[k];
+        }
+        /* the string as it was at the frame start goes into the spectrum ... */
+        float zr = res->re[key][k], zi = res->im[key][k];
+        float pr = 0.5f * gain * b->outL[k], pi_ = 0.5f * gain * b->outR[k];    /* P = Q, real outputs */
+        pm_add_template(yr, yi, t, b->bin[k], pr * zr - pi_ * zi, pr * zi + pi_ * zr,
+                        pr * zr + pi_ * zi, pi_ * zr - pr * zi);
+        /* ... and takes this frame's drive */
+        float sr = shrink * b->hr[k], si = shrink * b->hi[k], c = open * b->couple[k];
+        float nr = zr * sr - zi * si + c * dr, ni = zr * si + zi * sr + c * di;
+        res->re[key][k] = nr;
+        res->im[key][k] = ni;
+        level = fmaxf(level, fabsf(nr) + fabsf(ni));
     }
     res->ringing[key] = level > QUIET;
     if (!res->ringing[key]) {                   /* also keeps denormals out */

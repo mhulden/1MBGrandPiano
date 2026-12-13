@@ -191,6 +191,11 @@ static void build_spectral(pm_model *m)
         for (int b = 1, x = i; b < PM_FFT; b <<= 1, x >>= 1) r = r << 1 | (x & 1);
         m->bitrev[i] = (short)r;
     }
+    for (int n = 0; n < PM_FFT; n++) {
+        double k = 0;
+        for (int i = 0; i < 4; i++) k += kernel[i] * cos(2 * PI * i * n / PM_FFT);
+        m->window[n] = (float)k;
+    }
     for (int n = 0; n < 2 * PM_HOP; n++) {
         double hann = 0.5 - 0.5 * cos(PI * n / PM_HOP), x = 2 * PI * (n + PM_HOP) / PM_FFT, k = 0;
         for (int i = 0; i < 4; i++) k += kernel[i] * cos(i * x);
@@ -212,7 +217,7 @@ static void geometric(double s, double v, double *re, double *im)
 /* The bins of one frame of exp((-s + i w) (n - PM_HOP)) times the kernel, for a mode
  * of `cycles` per sample decaying by `s` per sample, divided by PM_FFT for the inverse
  * transform. Writes PM_TAPS complex values and returns the bin of the first. */
-static int spectral_taps(double cycles, double s, float *tap)
+int pm_spectral_taps(double cycles, double s, float *tap)
 {
     double b = cycles * PM_FFT;
     int first = (int)floor(b) - PM_TAPS / 2 + 1;
@@ -258,7 +263,7 @@ static int build_program(pm_model *m, pm_program *g, const pm_sample *s, double 
         g->ci[j] = (float)(r * sin(w));
         g->hr[j] = (float)(pow(r, PM_HOP) * cos(w * PM_HOP));
         g->hi[j] = (float)(pow(r, PM_HOP) * sin(w * PM_HOP));
-        g->bin[j] = spectral_taps(f / m->rate, sg / m->rate, g->tap + 2 * PM_TAPS * j);
+        g->bin[j] = pm_spectral_taps(f / m->rate, sg / m->rate, g->tap + 2 * PM_TAPS * j);
         g->aL_re[j] = s->aL_re[i]; g->aL_im[j] = s->aL_im[i];
         g->aR_re[j] = s->aR_re[i]; g->aR_im[j] = s->aR_im[i];
         /* the phase at `start` is that of the untransposed recording */
@@ -518,7 +523,10 @@ void pm_model_free(pm_model *m)
         free(m->samples[i].attack);
     }
     for (int k = 0; k < PM_KEYS; k++)
-        for (int l = 0; l < PM_MAX_LAYERS; l++) free(m->program[k][l].cr);
+        for (int l = 0; l < PM_MAX_LAYERS; l++) {
+            free(m->program[k][l].cr);
+            free(m->program[k][l].near);
+        }
     free(m->samples);
     free(m->noise);
     free(m);
