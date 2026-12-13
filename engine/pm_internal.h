@@ -11,6 +11,9 @@
 #define PM_BLOCK 64                 /* internal control block, samples */
 #define PM_LANES 8                  /* modes processed side by side (SIMD) */
 #define PM_NOISE_LEN 32768          /* looped band-noise tables; power of two */
+#define PM_HOP 512                  /* spectral synthesis: samples per frame ... */
+#define PM_FFT (4 * PM_HOP)         /* ... from an inverse FFT this long, of which the middle half is used */
+#define PM_TAPS 8                   /* spectrum bins per mode and frame */
 
 /* The recording itself: one per sample in the file. */
 typedef struct {
@@ -36,6 +39,9 @@ typedef struct {
     float *z0_re, *z0_im;           /* phasor at the start time */
     float *life;                    /* seconds until inaudible */
     float *gain_up, *gain_down;     /* dB toward the next / previous layer, per mode */
+    float *hr, *hi;                 /* rotation per frame, (cr + i ci)^PM_HOP */
+    float *tap;                     /* PM_TAPS complex bins per mode: its spectrum in one frame */
+    int *bin;                       /* the first of them */
 } pm_program;
 
 #define PM_PARTIALS 24              /* resonators per key, a multiple of PM_LANES */
@@ -68,6 +74,9 @@ struct pm_model {
     float *noise;                   /* [band][PM_NOISE_LEN], unit variance */
     int max_padded;
     pm_bank bank[PM_KEYS];
+    float twiddle[2][PM_FFT];       /* the inverse FFT's factors, stage by stage (cos, sin) */
+    short bitrev[PM_FFT];           /* the FFT's output order */
+    float shape[2 * PM_HOP];        /* Hann over the kernel window: makes frames overlap-add to one */
 };
 
 /* pm_resonance.c */

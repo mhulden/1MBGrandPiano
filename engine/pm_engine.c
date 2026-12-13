@@ -31,6 +31,8 @@ typedef struct {
     float noise_amp[2][PM_MAX_BANDS];
     int lowpass;
     float b0, a1, a2, z1[2], z2[2]; /* soft-layer low-pass */
+    float *ola[4];                  /* spectral frames: left and right ready, left and right tails */
+    int hop_pos;                    /* next ready sample */
     float *mem;
 } voice;
 
@@ -47,6 +49,7 @@ struct pm_engine {
     char has_own[PM_KEYS];          /* this block: the key has voices ... */
     float own[PM_KEYS][PM_BLOCK];   /* ... and this is their mono sum */
     float bus[PM_BLOCK];            /* all voices, what drives the open strings */
+    float fft_re[PM_FFT + 2 * PM_TAPS], fft_im[PM_FFT + 2 * PM_TAPS];  /* bins -PM_TAPS ... */
 };
 
 pm_engine *pm_engine_create(const pm_model *m, int max_voices)
@@ -71,11 +74,12 @@ pm_engine *pm_engine_create(const pm_model *m, int max_voices)
     for (int i = 0; i < e->n_voices; i++) {
         voice *v = &e->v[i];
         size_t n = (size_t)m->max_padded;
-        v->mem = calloc(6 * n, sizeof *v->mem);
+        v->mem = calloc(6 * n + 4 * PM_HOP, sizeof *v->mem);
         if (!v->mem) goto fail;
         v->re = v->mem;           v->im = v->mem + n;
         v->aL_re = v->mem + 2 * n; v->aL_im = v->mem + 3 * n;
         v->aR_re = v->mem + 4 * n; v->aR_im = v->mem + 5 * n;
+        for (int c = 0; c < 4; c++) v->ola[c] = v->mem + 6 * n + c * PM_HOP;
     }
     return e;
 fail:
@@ -96,6 +100,88 @@ static uint32_t next_random(pm_engine *e)
     uint32_t x = e->rng;
     x ^= x << 13; x ^= x >> 17; x ^= x << 5;
     return e->rng = x;
+}
+
+/* ---- spectral synthesis of the modes ---------------------------------------- */
+
+/* In-place inverse FFT of length PM_FFT, unscaled; the output is in bit-reversed
+ * order (model->bitrev), which the overlap-add reads through. */
+static void inverse_fft(float *restrict re, float *restrict im, const pm_model *m)
+{
+    for (int h = PM_FFT / 2; h >= 1; h >>= 1) {
+        const float *wr = m->twiddle[0] + h - 1, *wi = m->twiddle[1] + h - 1;
+        for (int i = 0; i < PM_FFT; i += 2 * h) {
+            float *ar = re + i, *ai = im + i, *br = re + i + h, *bi = im + i + h;
+            #pragma omp simd
+            for (int k = 0; k < h; k++) {
+                float dr = ar[k] - br[k], di = ai[k] - bi[k];
+                ar[k] += br[k]; ai[k] += bi[k];
+                br[k] = dr * wr[k] - di * wi[k];
+                bi[k] = dr * wi[k] + di * wr[k];
+            }
+        }
+    }
+}
+
+/* The next frame of a voice's modes. Left + i right is P u + Q conj(u) for a mode
+ * with phasor u, P = (aL + i aR) / 2 and Q = (conj aL + i conj aR) / 2, so each mode
+ * adds its template T scaled by P u at its frequency, and conj(T) scaled by Q conj(u)
+ * at minus its frequency. Then the phasors move on by one hop. */
+static void spectral_frame(pm_engine *e, voice *v)
+{
+    const pm_model *m = e->m;
+    const pm_program *p = v->near_prog;
+    float *yr = e->fft_re + PM_TAPS, *yi = e->fft_im + PM_TAPS;
+    memset(e->fft_re, 0, sizeof e->fft_re);
+    memset(e->fft_im, 0, sizeof e->fft_im);
+    int live = v->n_modes < p->n ? v->n_modes : p->n;
+    for (int k = 0; k < live; k++) {
+        float zr = v->re[k], zi = v->im[k];
+        float p_re = 0.5f * (v->aL_re[k] - v->aR_im[k]), p_im = 0.5f * (v->aL_im[k] + v->aR_re[k]);
+        float q_re = 0.5f * (v->aL_re[k] + v->aR_im[k]), q_im = 0.5f * (v->aR_re[k] - v->aL_im[k]);
+        float ar = p_re * zr - p_im * zi, ai = p_re * zi + p_im * zr;    /* P u */
+        float br = q_re * zr + q_im * zi, bi = q_im * zr - q_re * zi;    /* Q conj(u) */
+        const float *t = p->tap + 2 * PM_TAPS * k;
+        float *ur = yr + p->bin[k], *ui = yi + p->bin[k];               /* + frequency */
+        float *dr = yr + PM_FFT - p->bin[k], *di = yi + PM_FFT - p->bin[k];   /* - frequency */
+        #pragma omp simd
+        for (int j = 0; j < PM_TAPS; j++) {
+            float tr = t[2 * j], ti = t[2 * j + 1];
+            ur[j] += ar * tr - ai * ti;
+            ui[j] += ar * ti + ai * tr;
+            dr[-j] += br * tr + bi * ti;
+            di[-j] += bi * tr - br * ti;
+        }
+        v->re[k] = zr * p->hr[k] - zi * p->hi[k];
+        v->im[k] = zr * p->hi[k] + zi * p->hr[k];
+    }
+    for (int j = 1; j <= PM_TAPS; j++) {        /* bins written past either end wrap round */
+        yr[PM_FFT - j] += yr[-j]; yi[PM_FFT - j] += yi[-j];
+        yr[j - 1] += yr[PM_FFT + j - 1]; yi[j - 1] += yi[PM_FFT + j - 1];
+    }
+    inverse_fft(yr, yi, m);
+    const short *at = m->bitrev;
+    for (int n = 0; n < PM_HOP; n++) {          /* overlap-add the middle half */
+        v->ola[0][n] = v->ola[2][n] + m->shape[n] * yr[at[PM_HOP + n]];
+        v->ola[1][n] = v->ola[3][n] + m->shape[n] * yi[at[PM_HOP + n]];
+        v->ola[2][n] = m->shape[PM_HOP + n] * yr[at[2 * PM_HOP + n]];
+        v->ola[3][n] = m->shape[PM_HOP + n] * yi[at[2 * PM_HOP + n]];
+    }
+}
+
+static void render_spectral(pm_engine *e, voice *v, float *left, float *right, int frames)
+{
+    for (int done = 0; done < frames; ) {
+        if (v->hop_pos == PM_HOP) {
+            spectral_frame(e, v);
+            v->hop_pos = 0;
+        }
+        int n = frames - done < PM_HOP - v->hop_pos ? frames - done : PM_HOP - v->hop_pos;
+        memcpy(left + done, v->ola[0] + v->hop_pos, sizeof *left * (size_t)n);
+        memcpy(right + done, v->ola[1] + v->hop_pos, sizeof *right * (size_t)n);
+        v->hop_pos += n;
+        done += n;
+    }
 }
 
 /* ---- events -------------------------------------------------------------- */
@@ -184,6 +270,10 @@ void pm_engine_note_on(pm_engine *e, int key, int velocity)
         }
     }
     v->attack_gain = before > 0 ? sqrtf(after / before) : 1;
+    spectral_frame(e, v);           /* frame 0, for the second half of its window, ... */
+    memcpy(v->re, p->z0_re, sizeof *v->re * (size_t)p->padded);
+    memcpy(v->im, p->z0_im, sizeof *v->im * (size_t)p->padded);
+    v->hop_pos = PM_HOP;            /* ... while render_modes plays the first hop */
     v->noise_pos[0] = next_random(e);
     v->noise_pos[1] = next_random(e);
     memset(v->noise_amp, 0, sizeof v->noise_amp);
@@ -266,8 +356,9 @@ static float pedal_hold(float p)
     return 0.3f + (p - 0.50f) / 0.075f * 0.1f;
 }
 
-/* The hot loop. Each group of PM_LANES modes is advanced together so that the
- * compiler can use SIMD; their outputs are summed per lane and added up at the end. */
+/* The modes sample by sample, for a voice's first hop (after that, spectral_frame).
+ * Each group of PM_LANES modes is advanced together so that the compiler can use
+ * SIMD; their outputs are summed per lane and added up at the end. */
 static void render_modes(voice *v, float *restrict left, float *restrict right, int frames)
 {
     float accL[PM_BLOCK][PM_LANES], accR[PM_BLOCK][PM_LANES];
@@ -355,7 +446,9 @@ static void render_voice(pm_engine *e, voice *v, float *left, float *right, int 
 
     while (v->n_modes > 0 && p->life[v->n_modes - PM_LANES] < elapsed)   /* all of the group dead */
         v->n_modes -= PM_LANES;
-    render_modes(v, l, r, frames);
+    int head = v->age < PM_HOP ? (int)(PM_HOP - v->age < frames ? PM_HOP - v->age : frames) : 0;
+    if (head) render_modes(v, l, r, head);              /* the first hop, sample by sample */
+    if (head < frames) render_spectral(e, v, l + head, r + head, frames - head);
 
     long ramp = (long)(RAMP_S * m->rate);
     for (int n = 0; n < frames && v->age + n < ramp; n++) {
