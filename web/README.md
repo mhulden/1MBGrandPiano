@@ -12,8 +12,16 @@ computer keyboard, with either of two engines (chosen in the page):
 Building the WebAssembly needs `clang`, `lld`, `wasi-libc` and
 `libclang-rt-18-dev-wasm32` (Ubuntu package names).
 
-Then open <http://localhost:8000>, press **Load splendid.pmod** and allow MIDI
-access when the browser asks. The file button loads any other model.
+Then open <http://localhost:8000>, pick a piano, press **Load** and allow MIDI
+access when the browser asks. After that, picking another piano loads it at once.
+The menu offers `splendid.pmod`, `salamander.pmod`, `d274-4006.pmod`,
+`d274-mk4.pmod` and `d274-u87.pmod`, whichever of them are in this directory
+(`../analysis/queue.sh` copies the last four here). The file button loads any
+other model.
+
+The Salamander model is made from the Salamander Grand Piano by Alexander Holm,
+[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/): keep that credit
+wherever the model is passed on.
 
 - Use Chrome, Edge or Firefox. Safari has no Web MIDI.
 - The page must come from `localhost` or `https`; opening `index.html` as a file

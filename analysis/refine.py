@@ -8,7 +8,7 @@ signal is needed during optimisation and L1 on log power matches the noise *medi
     python analysis/refine.py --keep 0.45   # trim out/encoded.pkl and re-refine
                                             #   -> out/encoded_trim.pkl
 """
-import sys, time, pickle, math
+import os, sys, time, pickle, math
 import numpy as np, torch
 from modal import *
 
@@ -71,21 +71,35 @@ class Target:
                              interp_matrix(t, TIMES[:nT]), interp_matrix(bins, centers)))
 
     def loss(self, y, db):
-        X, head = self.X, self.head
-        loss = ((y[:, :head] - X[:, :head]) ** 2).sum() / self.head_energy
-        Y = with_mid(y)
-        amp = 10 ** (db / 10)                                  # noise power at NFFT
-        amp = torch.cat([amp, amp.mean(1, keepdim=True) / 2], 1)       # + mid channel
-        for n, Px, logPx, w, Wt, Wf in self.res:
-            dbn = 10 * torch.log10(amp + 1e-14)
-            lin = torch.einsum("ft,tcb,kb->ckf", Wt, dbn, Wf)          # (ch, bins, frames)
-            Pn = 10 ** (lin / 10) * (NFFT / n)
-            Py = power(Y, n) + math.log(2) * Pn
-            logPy = torch.log(Py + 1e-11)
-            loss = loss + (w * (logPy - logPx).abs()).mean() / len(SIZES)
-            mx, my = torch.sqrt(Px + 1e-14), torch.sqrt(Py + 1e-14)
-            loss = loss + 0.5 * (mx - my).abs().sum() / mx.sum() / len(SIZES)
-        return loss
+        return loss_fn(self.X, self.head, self.head_energy, self.res, y, db)
+
+def _loss(X, head, head_energy, res, y, db):
+    loss = ((y[:, :head] - X[:, :head]) ** 2).sum() / head_energy
+    Y = with_mid(y)
+    amp = 10 ** (db / 10)                                  # noise power at NFFT
+    amp = torch.cat([amp, amp.mean(1, keepdim=True) / 2], 1)       # + mid channel
+    for n, Px, logPx, w, Wt, Wf in res:
+        dbn = 10 * torch.log10(amp + 1e-14)
+        lin = torch.einsum("ft,tcb,kb->ckf", Wt, dbn, Wf)          # (ch, bins, frames)
+        Pn = 10 ** (lin / 10) * (NFFT / n)
+        Py = power(Y, n) + math.log(2) * Pn
+        logPy = torch.log(Py + 1e-11)
+        loss = loss + (w * (logPy - logPx).abs()).mean() / len(SIZES)
+        mx, my = torch.sqrt(Px + 1e-14), torch.sqrt(Py + 1e-14)
+        loss = loss + 0.5 * (mx - my).abs().sum() / mx.sum() / len(SIZES)
+    return loss
+
+def compiled(fn):
+    """torch.compile halves the time of a fit, by fusing the loss's many small
+    passes over memory. It builds C helpers, so it needs Python's headers:
+    python3-dev, or a copy in .venv/pyhdr. Without them the loss runs as it is."""
+    hdr = ROOT / ".venv" / "pyhdr"
+    if hdr.exists():
+        os.environ["CPATH"] = f"{hdr}/python3.12:{hdr}"
+    torch._dynamo.config.suppress_errors = True
+    return torch.compile(fn, dynamic=True)
+
+loss_fn = compiled(_loss) if os.environ.get("COMPILE") == "1" else _loss
 
 def trim(r, frac):
     """Keep the strongest fraction of modes (by energy); refine() then compensates."""

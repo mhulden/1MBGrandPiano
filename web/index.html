@@ -27,13 +27,15 @@
 <h1>pmod player</h1>
 
 <div class="row">
-  <button id="start">Load splendid.pmod</button>
-  <label>or another model <input type="file" id="file" accept=".pmod"></label>
+  <label>piano <select id="model"></select></label>
+  <button id="start">Load</button>
+  <label>or a file <input type="file" id="file" accept=".pmod"></label>
   <label>engine <select id="engine">
     <option value="wasm">C engine (WebAssembly)</option>
     <option value="js">JavaScript port</option>
   </select></label>
 </div>
+<div id="credit" class="hint"></div>
 <div id="message" role="status">Load a model to start the audio.</div>
 
 <div class="row">

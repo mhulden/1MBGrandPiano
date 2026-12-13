@@ -33,27 +33,31 @@ export function parsePmod(buffer) {
   const floats = (n) => Array.from({ length: n }, f32);
 
   need(4);
-  if (String.fromCharCode(...bytes.subarray(0, 4)) !== "PMOD" || u32() !== 1)
+  const magic = String.fromCharCode(...bytes.subarray(0, 4)), version = u32();
+  if (magic !== "PMOD" || (version !== 1 && version !== 2))
     throw new Error("not a pmod file");
-  const m = { sourceRate: f32() };
+  const m = { recordedDynamics: version === 2, sourceRate: f32() };
   m.nLayers = u32(); m.nTimes = u32(); m.nBands = u32();
   const nSamples = u32(), nRegions = u32();
-  if (m.sourceRate < 8000 || m.nLayers < 1 || m.nLayers > 4 || m.nTimes < 1 || m.nTimes > 16
+  if (m.sourceRate < 8000 || m.nLayers < 1 || m.nLayers > (version === 1 ? 4 : 16) || m.nTimes < 1 || m.nTimes > 16
       || m.nBands < 1 || m.nBands > 32 || nSamples > 4096 || nRegions > 2048)
     throw new Error("not a pmod file");
-  m.centre = floats(m.nLayers);
+  m.centre = version === 1 ? floats(m.nLayers) : [];
   m.times = floats(m.nTimes);
   m.bandHz = floats(m.nBands + 1);
   m.regions = Array.from({ length: nRegions }, () => ({
     layer: u8(), lokey: u8(), hikey: u8(), keycentre: u8(), sample: u16(), offset: u16(), damper: f32(),
   }));
-  if (m.regions.some((g) => g.layer >= m.nLayers || g.sample >= nSamples))
+  const badLayer = (l) => (version === 1 ? l >= m.nLayers : l < 1 || l > 127);
+  if (m.regions.some((g) => badLayer(g.layer) || g.sample >= nSamples))
     throw new Error("damaged model file");
 
   m.samples = Array.from({ length: nSamples }, () => {
     const s = { nModes: u32(), frames: u32(), nTimes: u8() };
     need(3);
-    if (s.nModes > 100000 || s.nTimes < 1 || s.nTimes > m.nTimes) throw new Error("damaged model file");
+    s.level = m.recordedDynamics ? f32() : 1;       // applies to modes, noise and attack
+    if (s.nModes > 100000 || s.nTimes < 1 || s.nTimes > m.nTimes || !(s.level > 0 && s.level < 1e3))
+      throw new Error("damaged model file");
     s.modeBytes = bytes.subarray(need(8 * s.nModes), pos);
     const cells = s.nTimes * 2 * m.nBands;
     const at = need(cells);
@@ -92,20 +96,57 @@ function toBandPower(m, db, at) {
   for (let b = 0; b < nb; b++) db[at + b] = out[b];
 }
 
-// windowed-sinc conversion from 48 kHz, interleaved stereo
-function resample(input, nIn, rate) {
+// Windowed-sinc conversion from 48 kHz. The weights depend only on where an
+// output sample falls between two input samples, so they are kept and reused.
+const MAX_PHASES = 1024;
+const resamplers = new Map();
+
+function resampler(rate) {
+  let rs = resamplers.get(rate);
+  if (rs) return rs;
   const step = 48000 / rate, cutoff = step > 1 ? 1 / step : 1, half = Math.floor(24 / cutoff);
-  const n = Math.ceil(nIn / step), out = new Float32Array(2 * n);
+  let phases = 0;
+  if (Number.isInteger(rate)) {
+    let a = 48000, b = rate;
+    while (b) [a, b] = [b, a % b];
+    if (rate / a <= MAX_PHASES) phases = rate / a;
+  }
+  const weights = new Float64Array(Math.max(phases, 1) * 2 * half);
+  rs = { rate, step, cutoff, half, phases, weights };
+  for (let p = 0; p < phases; p++) sincWeights(rs, p / phases, p * 2 * half);
+  resamplers.set(rate, rs);
+  return rs;
+}
+
+function sincWeights({ cutoff, half, weights }, frac, at) {
+  for (let m = 0; m < 2 * half; m++) {
+    const d = frac + (half - 1 - m), x = PI * d * cutoff;
+    const sinc = Math.abs(x) < 1e-9 ? 1 : Math.sin(x) / x;
+    weights[at + m] = cutoff * sinc * (0.5 + 0.5 * Math.cos(PI * d / half));
+  }
+}
+
+function resample(input, nIn, rate) {
+  const rs = resampler(rate), { step, half, phases, weights } = rs;
+  const n = Math.ceil(nIn / step);
+  if (rate === 48000) return input.slice(0, 2 * n);
+  const out = new Float32Array(2 * n), every = phases ? rate / phases : 1;
   for (let i = 0; i < n; i++) {
-    const t = i * step, c = Math.floor(t);
+    let c, at = 0;
+    if (phases) {
+      const pos = i * 48000;                      // position, in 1/rate
+      c = Math.floor(pos / rate);
+      at = ((pos % rate) / every) * 2 * half;
+    } else {
+      c = Math.floor(i * step);
+      sincWeights(rs, i * step - c, 0);
+    }
+    const first = c - half + 1;
+    const from = Math.max(-first, 0), to = Math.min(2 * half, nIn - first);
     let l = 0, r = 0;
-    for (let k = c - half + 1; k <= c + half; k++) {
-      if (k < 0 || k >= nIn) continue;
-      const d = t - k, x = PI * d * cutoff;
-      const sinc = Math.abs(x) < 1e-9 ? 1 : Math.sin(x) / x;
-      const h = cutoff * sinc * (0.5 + 0.5 * Math.cos(PI * d / half));
-      l += h * input[2 * k];
-      r += h * input[2 * k + 1];
+    for (let m = from; m < to; m++) {
+      l += weights[at + m] * input[2 * (first + m)];
+      r += weights[at + m] * input[2 * (first + m) + 1];
     }
     out[2 * i] = l;
     out[2 * i + 1] = r;
@@ -127,19 +168,19 @@ function readSample(m, raw, decoded, rate) {
     s.freq[i] = Math.pow(2, (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) / FSTEP);
     s.sigma[i] = Math.exp((b[o + 3] - 128) * 0.05);
     for (let c = 0; c < 2; c++) {
-      const a = Math.pow(10, (b[o + 4 + 2 * c] * 0.5 - 115) / 20);
+      const a = raw.level * Math.pow(10, (b[o + 4 + 2 * c] * 0.5 - 115) / 20);
       const ph = b[o + 5 + 2 * c] * (2 * PI / 256);
       (c ? s.aRre : s.aLre)[i] = a * Math.cos(ph);
       (c ? s.aRim : s.aLim)[i] = a * Math.sin(ph);
     }
   }
-  s.noiseDb = Float32Array.from(raw.noiseRaw, (v) => 1.5 * v);
+  s.noiseDb = Float32Array.from(raw.noiseRaw, (v) => 1.5 * v + 20 * Math.log10(raw.level));
   for (let i = 0; i < s.noiseDb.length; i += m.nBands) toBandPower(m, s.noiseDb, i);
 
   const frames = raw.attackFrames48, skip = raw.preskip;
   if (2 * (skip + frames) > decoded.length) throw new Error("attack audio too short");
   const pcm = new Float32Array(2 * frames);
-  for (let i = 0; i < 2 * frames; i++) pcm[i] = decoded[2 * skip + i] * raw.attackScale;
+  for (let i = 0; i < 2 * frames; i++) pcm[i] = decoded[2 * skip + i] * (raw.level * raw.attackScale);
   s.attack = resample(pcm, frames, rate);
   s.attackFrames = s.attack.length / 2;
   return s;
@@ -312,6 +353,23 @@ function buildBank(m, key) {
   return bank;
 }
 
+// Version 1 regions name a layer, version 2 regions a velocity; the first region
+// to claim one for a key wins.
+function buildPrograms(m, key) {
+  const claimed = new Map();
+  for (const g of m.regions)
+    if (key >= g.lokey && key <= g.hikey && !claimed.has(g.layer)
+        && (!m.recordedDynamics || claimed.size < m.nLayers))
+      claimed.set(g.layer, g);
+  [...claimed.keys()].sort((a, b) => a - b).forEach((layer, i) => {
+    const g = claimed.get(layer), slot = m.recordedDynamics ? i : layer;
+    const ratio = Math.pow(2, (key - g.keycentre) / 12);
+    m.program[key][slot] = buildProgram(m, m.samples[g.sample], ratio, g.offset / m.sourceRate);
+    m.program[key][slot].velocity = m.recordedDynamics ? layer : m.centre[layer];
+    m.damperRate[key] = g.damper > 0 ? 6.9 / g.damper : 0;
+  });
+}
+
 // `decoded[i]` is the Opus output of sample i (interleaved stereo, 48 kHz)
 export function buildModel(buffer, decoded, rate) {
   const m = parsePmod(buffer);
@@ -320,13 +378,7 @@ export function buildModel(buffer, decoded, rate) {
   buildNoise(m);
   m.program = Array.from({ length: KEYS }, () => new Array(m.nLayers).fill(null));
   m.damperRate = new Float32Array(KEYS);
-  for (const g of m.regions)
-    for (let key = g.lokey; key <= g.hikey && key < KEYS; key++) {
-      if (m.program[key][g.layer]) continue;
-      const ratio = Math.pow(2, (key - g.keycentre) / 12);
-      m.program[key][g.layer] = buildProgram(m, m.samples[g.sample], ratio, g.offset / m.sourceRate);
-      m.damperRate[key] = g.damper > 0 ? 6.9 / g.damper : 0;
-    }
+  for (let key = 0; key < KEYS; key++) buildPrograms(m, key);
   for (let key = 0; key < KEYS; key++)
     for (let l = 0; l + 1 < m.nLayers; l++) {
       const lo = m.program[key][l], hi = m.program[key][l + 1];
@@ -426,7 +478,7 @@ export class Engine {
 
     const have = [], centre = [], layer = [];
     for (let l = 0; l < m.nLayers; l++)
-      if (m.program[key][l]) { have.push(m.program[key][l]); centre.push(m.centre[l]); layer.push(l); }
+      if (m.program[key][l]) { have.push(m.program[key][l]); centre.push(m.program[key][l].velocity); layer.push(l); }
     const n = have.length;
     if (!n) return;
     this.held[key] = 1;
@@ -450,6 +502,8 @@ export class Engine {
     v.age = 0;
     v.nModes = p.padded;
     v.gain = Math.pow(velocity / 127, this.param.velCurve);
+    if (m.recordedDynamics)          // the takes already follow (velocity/127)^2
+      v.gain /= Math.pow(Math.pow(lo.velocity, 1 - t) * Math.pow(hi.velocity, t) / 127, 2);
     v.env = 1; v.killRate = 0; v.level = v.gain;
     let before = 0, after = 0;
     for (let k = 0; k < p.padded; k++) {
@@ -472,7 +526,7 @@ export class Engine {
     v.noiseAmp[1].fill(0);
 
     // the SFZ low-passes its softest layer; open the filter gradually
-    v.lowpass = velocity < m.centre[0];
+    v.lowpass = !m.recordedDynamics && velocity < m.centre[0];
     if (v.lowpass) {
       const x = clamp((velocity - 30) / (m.centre[0] - 30), 0, 1);
       const fc = Math.min(1000 * Math.pow(16, x), 0.45 * m.rate);

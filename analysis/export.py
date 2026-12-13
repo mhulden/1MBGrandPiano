@@ -52,7 +52,8 @@ def sfz_regions():
                         int(kv.get("offset", 0)), damper))
     return out
 
-def pack_sample(r):
+def pack_sample(r, level=None):
+    """`level` (version 2 only) scales everything the reader decodes for this sample."""
     f, s, a = r["f"], r["s"], r["a"]
     # longest-lived first, so the engine can drop dead modes by shortening its loop
     life = np.log(np.maximum(np.abs(a).max(1), 2e-5) / 2e-5) / s
@@ -64,6 +65,8 @@ def pack_sample(r):
     db = np.clip(np.round((20 * np.log10(np.abs(a) + 1e-12) + 115) / 0.5), 0, 255).astype(int)
     ph = np.round(np.angle(a) / (2 * np.pi) * 256).astype(int) % 256
     out = [struct.pack("<IIB3x", len(f), r["n"], len(r["db"]))]
+    if level is not None:
+        out.append(struct.pack("<f", level))
     for i in range(len(f)):
         out.append(int(code[i]).to_bytes(3, "little") +
                    bytes([decay[i], db[i, 0], ph[i, 0], db[i, 1], ph[i, 1]]))

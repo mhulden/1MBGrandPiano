@@ -12,8 +12,9 @@ def read(fmt):
     pos += struct.calcsize("<" + fmt)
     return values
 
-_, _, _, n_layers, n_times, n_bands, n_samples, n_regions = read("4sIfIIIII")
-pos += 4 * (n_layers + n_times + n_bands + 1) + 12 * n_regions
+_, version, _, n_layers, n_times, n_bands, n_samples, n_regions = read("4sIfIIIII")
+centres = n_layers if version == 1 else 0
+pos += 4 * (centres + n_times + n_bands + 1) + 12 * n_regions
 
 lib = ctypes.CDLL("libopus.so.0")
 lib.opus_decoder_create.restype = ctypes.c_void_p
@@ -23,6 +24,7 @@ lib.opus_decode_float.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int
 with open(sys.argv[2], "wb") as out:
     for _ in range(n_samples):
         n_modes, _, t = read("IIB3x")
+        pos += 4 if version == 2 else 0          # level
         pos += 8 * n_modes + t * 2 * n_bands
         _, _, _, n_packets = read("fIHH")
         error = ctypes.c_int()

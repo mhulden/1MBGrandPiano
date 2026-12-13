@@ -12,7 +12,7 @@ import { parsePmod, buildModel, Engine } from "./pmod.js";
 import { WasmEngine } from "./wasm.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const modelPath = join(root, "out/splendid.pmod");
+const modelPath = process.argv[2] ?? join(root, "out/splendid.pmod");   // or any model
 const tmp = mkdtempSync(join(tmpdir(), "pmod-"));
 const RATE = 48000;
 

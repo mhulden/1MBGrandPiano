@@ -93,15 +93,57 @@ $("engine").onchange = async () => {
   }
 };
 
-$("start").onclick = () => load(async () => {
-  const response = await fetch("splendid.pmod");
-  if (!response.ok) throw new Error("splendid.pmod is not next to this page: run `make web`, or choose a file");
-  return response.arrayBuffer();
-}, "splendid.pmod");
+// the models that may lie next to this page
+const MODELS = [
+  { file: "splendid.pmod", name: "Splendid Grand" },
+  { file: "salamander.pmod", name: "Salamander",
+    credit: "Salamander Grand Piano samples by Alexander Holm, CC BY 3.0." },
+  { file: "d274-4006.pmod", name: "D-274, 4006" },
+  { file: "d274-mk4.pmod", name: "D-274, MK4" },
+  { file: "d274-u87.pmod", name: "D-274, U87" },
+];
+const picked = () => MODELS[$("model").value];
+
+async function listModels() {
+  for (const [i, m] of MODELS.entries()) $("model").add(new Option(m.name, i));
+  await Promise.all(MODELS.map(async (m, i) => {
+    const response = await fetch(m.file, { method: "HEAD" }).catch(() => null);
+    if (!response?.ok) {
+      $("model").options[i].disabled = true;
+      $("model").options[i].text += " (not built)";
+      return;
+    }
+    const bytes = Number(response.headers.get("content-length"));
+    if (bytes) $("model").options[i].text += `, ${(bytes / 1e6).toFixed(1)} MB`;
+  }));
+}
+listModels();
+
+const showCredit = (text = "") => { $("credit").textContent = text; };
+
+function loadPicked() {
+  const m = picked();
+  if (loading) return;
+  panic();
+  showCredit(m.credit);
+  load(async () => {
+    const response = await fetch(m.file);
+    if (!response.ok) throw new Error(`${m.file} is not next to this page: build it, or choose a file`);
+    return response.arrayBuffer();
+  }, m.file);
+}
+$("start").onclick = loadPicked;
+$("model").onchange = () => {
+  $("model").blur();            // or the computer keys would drive the menu
+  if (context) loadPicked();    // switch straight away once the audio runs
+};
 
 $("file").onchange = () => {
   const file = $("file").files[0];
-  if (file) load(() => file.arrayBuffer(), file.name);
+  if (!file) return;
+  panic();
+  showCredit();
+  load(() => file.arrayBuffer(), file.name);
 };
 
 // ---- controls -------------------------------------------------------------
