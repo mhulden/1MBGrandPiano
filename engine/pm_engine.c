@@ -27,8 +27,7 @@ typedef struct {
     float env;                      /* damper / steal envelope */
     float kill_rate;                /* 1/s, retrigger or steal */
     float level;                    /* peak of the last block */
-    uint32_t noise_pos[2];
-    float noise_amp[2][PM_MAX_BANDS];
+    float noise_gain[PM_MAX_BANDS]; /* the low-pass's power gain in each noise band */
     int lowpass;
     float b0, a1, a2, z1[2], z2[2]; /* soft-layer low-pass */
     float *fr, *fi;                 /* phasors at the next frame */
@@ -43,7 +42,6 @@ struct pm_engine {
     int max_voices, n_voices;
     float pedal;
     float param[PM_PARAM_COUNT];
-    uint32_t rng;
     voice *v;
     pm_resonance res;
     float res_gain;                 /* follows the switch and level without clicks */
@@ -55,6 +53,9 @@ struct pm_engine {
     float mono[2 * (PM_FFT / 2 + 2 * PM_TAPS)];     /* what the strings hear: the voices' frame ... */
     float heard[2 * (PM_FFT / 2 + 2 * PM_TAPS)];    /* ... and their direct sound (bins -PM_TAPS ...) */
     char young[PM_KEYS];            /* the key's attack is still in `direct` */
+    float noise_power[2][PM_MAX_BANDS];     /* this block: all voices' noise, summed by power ... */
+    float noise_amp[2][PM_MAX_BANDS];       /* ... played as one noise per band */
+    uint32_t noise_pos[2];
 };
 
 pm_engine *pm_engine_create(const pm_model *m, int max_voices)
@@ -65,7 +66,7 @@ pm_engine *pm_engine_create(const pm_model *m, int max_voices)
     e->m = m;
     e->max_voices = max_voices;
     e->n_voices = max_voices + SPARE_VOICES;
-    e->rng = 0x9e3779b9u;
+    e->noise_pos[1] = PM_NOISE_LEN / 2;        /* the channels at different places in the tables */
     e->param[PM_PARAM_GAIN] = 0.35f;
     e->param[PM_PARAM_NOISE] = 1;
     e->param[PM_PARAM_ATTACK] = 1;
@@ -97,13 +98,6 @@ void pm_engine_free(pm_engine *e)
     for (int i = 0; e->v && i < e->n_voices; i++) free(e->v[i].mem);
     free(e->v);
     free(e);
-}
-
-static uint32_t next_random(pm_engine *e)
-{
-    uint32_t x = e->rng;
-    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
-    return e->rng = x;
 }
 
 /* ---- spectral synthesis of the modes ---------------------------------------- */
@@ -216,9 +210,6 @@ void pm_engine_note_on(pm_engine *e, int key, int velocity)
     int64_t faded = e->clock + (int64_t)(RAMP_S * m->rate);       /* render_modes plays the fade-in */
     v->spectral = (faded + PM_HOP - 1) / PM_HOP * PM_HOP;           /* ... and until the next frame */
     v->frame_level = 0;
-    v->noise_pos[0] = next_random(e);
-    v->noise_pos[1] = next_random(e);
-    memset(v->noise_amp, 0, sizeof v->noise_amp);
 
     /* the SFZ low-passes its softest layer; open the filter gradually instead of switching */
     v->lowpass = !m->recorded_dynamics && velocity < m->centre[0];
@@ -231,6 +222,17 @@ void pm_engine_note_on(pm_engine *e, int key, int velocity)
         v->a1 = (float)(-2 * cos(w0) / a0);
         v->a2 = (float)((1 - alpha) / a0);
         v->z1[0] = v->z1[1] = v->z2[0] = v->z2[1] = 0;
+    }
+    for (int b = 0; b < m->n_bands; b++) {          /* its power gain at the band's centre */
+        float g = 1;
+        if (v->lowpass) {
+            float w = (float)(PI * (m->band_hz[b] + m->band_hz[b + 1]) / m->rate);
+            float zr = cosf(w), zi = -sinf(w), z2r = zr * zr - zi * zi, z2i = 2 * zr * zi;
+            float nr = v->b0 * (1 + 2 * zr + z2r), ni = v->b0 * (2 * zi + z2i);
+            float dr = 1 + v->a1 * zr + v->a2 * z2r, di = v->a1 * zi + v->a2 * z2i;
+            g = (nr * nr + ni * ni) / (dr * dr + di * di);
+        }
+        v->noise_gain[b] = g;
     }
     /* the modes' amplitudes in the spectrum, P = (aL + i aR) / 2 and Q = (conj aL + i conj aR) / 2,
      * times the low-pass's response to the mode (H at z = cr + i ci for P, conj H for Q) */
@@ -279,6 +281,7 @@ void pm_engine_reset(pm_engine *e)
     pm_resonance_clear(&e->res);
     memset(e->ola, 0, sizeof e->ola);
     memset(e->direct, 0, sizeof e->direct);
+    memset(e->noise_amp, 0, sizeof e->noise_amp);
 }
 
 void pm_engine_set_param(pm_engine *e, pm_param p, float value)
@@ -367,7 +370,10 @@ static float noise_db(const pm_model *m, const pm_sample *s, float t, int ch, in
     return *a + x * (a[2 * m->n_bands] - *a);
 }
 
-static void add_noise(pm_engine *e, voice *v, float src_time, float *left, float *right, int frames)
+/* A voice's noise is independent of every other's, so only the sum of their powers per
+ * band matters: the voice adds its power, `gain` times its level, and render_noise plays
+ * one noise per band. */
+static void add_noise(pm_engine *e, voice *v, float src_time, float gain)
 {
     const pm_model *m = e->m;
     float fade = 1;
@@ -376,24 +382,35 @@ static void add_noise(pm_engine *e, voice *v, float src_time, float *left, float
         fade = sinf((float)(PI / 2) * (src_time - (float)NOISE_FADE_S) / (float)(ATTACK_S - NOISE_FADE_S));
     float past = src_time - (float)v->near_prog->sample->seconds;
     if (past > 0) fade *= past < 1 ? 1 - past : 0;          /* the floor must not drone on */
-    fade *= e->param[PM_PARAM_NOISE];
-
-    float *out[2] = { left, right };
-    for (int c = 0; c < 2; c++) {
-        uint32_t pos = v->noise_pos[c];
+    fade *= e->param[PM_PARAM_NOISE] * gain;
+    if (fade <= 0) return;
+    for (int c = 0; c < 2; c++)
         for (int b = 0; b < m->n_bands; b++) {
             float db = (1 - v->t) * noise_db(m, v->lo->sample, src_time, c, b)
                      + v->t * noise_db(m, v->hi->sample, src_time, c, b);
-            float target = fade * sqrtf(powf(10.0f, db / 10.0f) * m->band_var[b]);
-            float amp = v->noise_amp[c][b];
-            v->noise_amp[c][b] = target;
+            e->noise_power[c][b] += fade * fade * powf(10.0f, db / 10.0f) * m->band_var[b] * v->noise_gain[b];
+        }
+}
+
+static void render_noise(pm_engine *e, float *left, float *right, int frames)
+{
+    const pm_model *m = e->m;
+    float *out[2] = { left, right }, *direct = e->direct + e->clock % PM_FFT, gain = e->param[PM_PARAM_GAIN];
+    for (int c = 0; c < 2; c++) {
+        uint32_t pos = e->noise_pos[c];
+        for (int b = 0; b < m->n_bands; b++) {
+            float target = sqrtf(e->noise_power[c][b]), amp = e->noise_amp[c][b];
+            e->noise_amp[c][b] = target;
             if (amp < 1e-7f && target < 1e-7f) continue;
             float step = (target - amp) / (float)frames;
             const float *tab = m->noise + (size_t)b * PM_NOISE_LEN;
-            for (int n = 0; n < frames; n++)
-                out[c][n] += (amp + step * (float)n) * tab[(pos + (uint32_t)n) & (PM_NOISE_LEN - 1)];
+            for (int n = 0; n < frames; n++) {
+                float x = (amp + step * (float)n) * tab[(pos + (uint32_t)n) & (PM_NOISE_LEN - 1)];
+                out[c][n] += gain * x;
+                direct[n] += 0.5f * x;
+            }
         }
-        v->noise_pos[c] = pos + (uint32_t)frames;
+        e->noise_pos[c] = pos + (uint32_t)frames;
     }
 }
 
@@ -442,8 +459,6 @@ static void render_voice(pm_engine *e, voice *v, float *left, float *right, int 
         r[n] += ag * (a[1] + x * (a[3] - a[1]));
     }
 
-    add_noise(e, v, src_time, l, r, frames);
-
     if (v->lowpass) {                                       /* transposed direct form II */
         float *buf[2] = { l, r };
         for (int c = 0; c < 2; c++) {
@@ -467,6 +482,7 @@ static void render_voice(pm_engine *e, voice *v, float *left, float *right, int 
     float past = src_time - (float)s->seconds;
     float tail = past <= 0 ? 1 : past < (float)TAIL_S ? 1 - past / (float)TAIL_S : 0;
     float g0 = v->env * v->gain * tail, g1 = next * v->gain * tail;
+    add_noise(e, v, src_time, g1);
     float step = (g1 - g0) / (float)frames, peak = 0;
     float *direct = e->direct + e->clock % PM_FFT;
     for (int n = 0; n < frames; n++) {
@@ -630,8 +646,10 @@ void pm_engine_render(pm_engine *e, float *left, float *right, int frames)
             r[k] = gain * fr[k];
         }
         memset(e->direct + e->clock % PM_FFT, 0, sizeof *e->direct * (size_t)n);
+        memset(e->noise_power, 0, sizeof e->noise_power);
         for (int i = 0; i < e->n_voices; i++)
             if (e->v[i].active) render_voice(e, &e->v[i], l, r, n);
+        render_noise(e, l, r, n);
         e->clock += n;
         done += n;
     }
