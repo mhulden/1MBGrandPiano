@@ -66,8 +66,10 @@ open while it is held, while the pedal is down, or always if it has no damper. A
 is `note_on` with velocity 1. Use `pm_engine_is_silent`, not the voice count, to detect the end of
 the tail.
 
-**The level is not measured.** The samples give nothing to calibrate it against, so `COUPLING` in
-`pm_resonance.c` is a judgement. With the pedal down it sits about 24 dB below the direct sound.
+Open strings decay by pitch (`SIGMA_G3` in `pm_resonance.c`, about 3 dB/s at G3 and 4 dB/s at
+G4), not at the rate of the struck note. Their level (`COUPLING`) was set by ear against a real
+grand, holding G3 silently and striking C3. On the demo piece the resonance sits about 20 dB below
+the direct sound.
 
 ## Behaviour
 

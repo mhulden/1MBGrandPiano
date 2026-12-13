@@ -98,9 +98,9 @@ const MODELS = [
   { file: "splendid.pmod", name: "Splendid Grand" },
   { file: "salamander.pmod", name: "Salamander",
     credit: "Salamander Grand Piano samples by Alexander Holm, CC BY 3.0." },
-  { file: "d274-4006.pmod", name: "D-274, 4006" },
-  { file: "d274-mk4.pmod", name: "D-274, MK4" },
-  { file: "d274-u87.pmod", name: "D-274, U87" },
+  { file: "d274-4006.pmod", name: "Steinway D-274, 4006 mics" },
+  { file: "d274-mk4.pmod", name: "Steinway D-274, MK4 mics" },
+  { file: "d274-u87.pmod", name: "Steinway D-274, U87 mics" },
 ];
 const picked = () => MODELS[$("model").value];
 
@@ -148,22 +148,31 @@ $("file").onchange = () => {
 
 // ---- controls -------------------------------------------------------------
 const controls = ["gain", "noise", "attack", "damper", "velCurve", "resonanceLevel"];
+// the resonance slider is in dB around the engine's own level; the engine takes a factor
+const toParam = { resonanceLevel: (dB) => 10 ** (dB / 20) };
+const initial = (name) => (name === "resonanceLevel" ? 0 : DEFAULTS[name]);
 
 function sendParams() {
-  for (const name of controls) post({ type: "param", name, value: Number($(name).value) });
+  for (const name of controls) {
+    const value = Number($(name).value);
+    post({ type: "param", name, value: toParam[name]?.(value) ?? value });
+  }
   post({ type: "param", name: "resonance", value: $("resonance").checked ? 1 : 0 });
 }
 function showValues() {
-  for (const name of controls) $(`${name}-value`).textContent = Number($(name).value).toFixed(2);
+  for (const name of controls) {
+    const value = Number($(name).value);
+    $(`${name}-value`).textContent = name === "resonanceLevel" ? `${value > 0 ? "+" : ""}${value} dB` : value.toFixed(2);
+  }
 }
 for (const name of controls) {
-  $(name).value = DEFAULTS[name];
+  $(name).value = initial(name);
   $(name).oninput = () => { showValues(); sendParams(); };
 }
 showValues();
 $("resonance").onchange = sendParams;
 $("defaults").onclick = () => {
-  for (const name of controls) $(name).value = DEFAULTS[name];
+  for (const name of controls) $(name).value = initial(name);
   $("resonance").checked = true;
   $("reverb").value = 0;
   $("decay").value = 2;

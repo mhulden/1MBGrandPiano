@@ -7,7 +7,7 @@ const PI = Math.PI;
 const KEYS = 128, BLOCK = 64, NOISE_LEN = 32768, SPARE_VOICES = 8, PARTIALS = 24, LANES = 8;
 const FSTEP = 60000, STFT_BINS = 513, GAIN_LIMIT_DB = 24;
 const ATTACK_S = 0.1, NOISE_FADE_S = 0.06, TAIL_S = 2.0, RAMP_S = 0.002, SWITCH_S = 0.05;
-const COUPLING = 0.6, MIN_SIGMA = 0.25, MAX_SIGMA = 8.0, QUIET = 1e-6;
+const COUPLING = 1.2, SIGMA_G3 = 0.35, MIN_SIGMA = 0.25, MAX_SIGMA = 2.0, QUIET = 1e-6;
 const HOP = 512;                  // spectral synthesis: samples per frame ...
 const FFT = 4 * HOP;              // ... from an inverse FFT this long, of which the middle half is used
 const TAPS = 8;                   // spectrum bins per mode and frame
@@ -469,14 +469,14 @@ function buildBank(m, key) {
     const f = s.freq[i] * p.ratio;
     if (f >= 0.45 * m.rate) continue;
     const aL = Math.hypot(s.aLre[i], s.aLim[i]), aR = Math.hypot(s.aRre[i], s.aRim[i]);
-    all.push({ f, sigma: s.sigma[i] * p.ratio, aL, aR, amp: Math.hypot(aL, aR) });
+    all.push({ f, aL, aR, amp: Math.hypot(aL, aR) });
   }
   all.sort((x, y) => y.amp - x.amp);
   const spacing = spacingFor(key);
   for (const q of all) {
     if (bank.n >= PARTIALS || q.amp < 0.01 * all[0].amp) break;
     if (bank.freq.some((f) => Math.abs(q.f - f) < spacing)) continue;
-    const sigma = clamp(q.sigma, MIN_SIGMA, MAX_SIGMA);
+    const sigma = clamp(SIGMA_G3 * Math.sqrt(q.f / 196), MIN_SIGMA, MAX_SIGMA);   // an open string's decay
     const r = Math.exp(-sigma / m.rate), w = 2 * PI * q.f / m.rate, hop = Math.pow(r, HOP);
     const k = bank.n++;
     bank.freq.push(q.f);

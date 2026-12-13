@@ -7,7 +7,7 @@
  * (a string's own sound is already in its voice). The output is not fed back,
  * so this cannot become unstable.
  *
- * The strings are narrow (at most 2.5 Hz) and change little within a frame, so
+ * The strings are narrow (under 1 Hz) and change little within a frame, so
  * they run once per frame, inside the engine's spectrum: a string's drive is the
  * projection of the voices' frame on the string's own template (the modes), plus
  * that of the voices' direct sound (attacks, noise, first hops), and the string
@@ -20,13 +20,14 @@
 #include "pm_internal.h"
 
 #define PI 3.14159265358979323846
-#define COUPLING 0.6            /* 1/s; sets how loud the resonance is (by ear, not measured) */
-#define MIN_SIGMA 0.25          /* 1/s; limits how sharp and long a string can ring */
-#define MAX_SIGMA 8.0
+#define COUPLING 1.2            /* 1/s; sets how loud the resonance is (by ear, against a real grand) */
+#define SIGMA_G3 0.35           /* 1/s; decay of an open string at G3, rising with the square root */
+#define MIN_SIGMA 0.25          /* ... of its frequency, within these limits */
+#define MAX_SIGMA 2.0
 #define QUIET 1e-6f             /* a bank below this and not driven is switched off */
 
 /* ---- load time: choose the partials of every key ------------------------- */
-typedef struct { double f, sigma, aL, aR, amp; } partial;
+typedef struct { double f, aL, aR, amp; } partial;
 
 static int by_amp(const void *a, const void *b)
 {
@@ -97,7 +98,6 @@ int pm_resonance_build(pm_model *m)
             if (f >= 0.45 * m->rate) continue;
             partial *q = &all[n++];
             q->f = f;
-            q->sigma = s->sigma[i] * p->ratio;
             q->aL = hypot(s->aL_re[i], s->aL_im[i]);
             q->aR = hypot(s->aR_re[i], s->aR_im[i]);
             q->amp = hypot(q->aL, q->aR);
@@ -113,8 +113,10 @@ int pm_resonance_build(pm_model *m)
             int k = 0;
             while (k < b->n && fabs(all[i].f - b->freq[k]) >= spacing) k++;
             if (k < b->n) continue;
-            double sigma = all[i].sigma < MIN_SIGMA ? MIN_SIGMA
-                         : all[i].sigma > MAX_SIGMA ? MAX_SIGMA : all[i].sigma;
+            /* not the decay of the struck note's mode: its strongest is the fast prompt sound,
+             * and an undamped string rings far longer */
+            double sigma = SIGMA_G3 * sqrt(all[i].f / 196);
+            sigma = sigma < MIN_SIGMA ? MIN_SIGMA : sigma > MAX_SIGMA ? MAX_SIGMA : sigma;
             double r = exp(-sigma / m->rate), w = 2 * PI * all[i].f / m->rate;
             double couple = COUPLING / m->rate * sqrt(all[i].amp / all[0].amp);
             b->freq[b->n] = (float)all[i].f;
