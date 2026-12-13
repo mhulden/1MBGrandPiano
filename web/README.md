@@ -51,12 +51,16 @@ there too** if it is to stay usable. `make web-check` plays the same events
 through the native engine and both browser engines and fails if they differ
 (needs node, and the project's `.venv` for decoding).
 
-In node on the development machine (NVIDIA GB10), with the pedal down:
+Both engines synthesise the modes, the resonance and the noise in the frequency
+domain, one 512-sample frame at a time for all voices together.
+
+In node on the development machine (NVIDIA GB10), Splendid at 48 kHz with the
+pedal down:
 
 | Voices | WebAssembly | JavaScript port |
 |---|---|---|
-| 8 | 8 % | 24 % |
-| 32 | 12 % | 41 % |
-| 64 | 17 % | 62 % |
+| 8 | 1 % | 5 % |
+| 32 | 2 % | 9 % |
+| 64 | 4 % | 14 % |
 
 of one core. The load shown on the page is a rough figure for your machine.

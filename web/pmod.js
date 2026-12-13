@@ -8,6 +8,10 @@ const KEYS = 128, BLOCK = 64, NOISE_LEN = 32768, SPARE_VOICES = 8, PARTIALS = 24
 const FSTEP = 60000, STFT_BINS = 513, GAIN_LIMIT_DB = 24;
 const ATTACK_S = 0.1, NOISE_FADE_S = 0.06, TAIL_S = 2.0, RAMP_S = 0.002, SWITCH_S = 0.05;
 const COUPLING = 0.6, MIN_SIGMA = 0.25, MAX_SIGMA = 8.0, QUIET = 1e-6;
+const HOP = 512;                  // spectral synthesis: samples per frame ...
+const FFT = 4 * HOP;              // ... from an inverse FFT this long, of which the middle half is used
+const TAPS = 8;                   // spectrum bins per mode and frame
+const SPEC = FFT + 2 * TAPS;      // a frame's spectrum, bins -TAPS ...
 
 export const DEFAULTS = {
   gain: 0.35, noise: 1, attack: 1, damper: 1, velCurve: 2, resonance: 1, resonanceLevel: 1,
@@ -241,19 +245,110 @@ function buildNoise(m) {
     (_, b) => (1024 / 1.5) * (m.bandHz[b + 1] - m.bandHz[b]) / (m.sourceRate / 2));
 }
 
+// ---- spectral templates ---------------------------------------------------
+// A frame of a mode is synthesised by inverse FFT from a few bins (FFT-1
+// additive synthesis); see engine/pm_model.c.
+const KERNEL = [0.35875, -0.48829, 0.14128, -0.01168];          // 4-term Blackman-Harris
+
+const spectral = (() => {
+  const twRe = new Float32Array(FFT), twIm = new Float32Array(FFT);   // stage h starts at h - 1
+  for (let h = 1; h < FFT; h <<= 1)
+    for (let k = 0; k < h; k++) {
+      twRe[h - 1 + k] = Math.cos(PI * k / h);
+      twIm[h - 1 + k] = Math.sin(PI * k / h);
+    }
+  const bitrev = new Int16Array(FFT);
+  for (let i = 0; i < FFT; i++) {
+    let r = 0;
+    for (let b = 1, x = i; b < FFT; b <<= 1, x >>= 1) r = (r << 1) | (x & 1);
+    bitrev[i] = r;
+  }
+  const window = new Float32Array(FFT), shape = new Float32Array(2 * HOP);
+  for (let n = 0; n < FFT; n++) {
+    let k = 0;
+    for (let i = 0; i < 4; i++) k += KERNEL[i] * Math.cos(2 * PI * i * n / FFT);
+    window[n] = k;
+  }
+  for (let n = 0; n < 2 * HOP; n++) {           // Hann over the kernel window
+    const hann = 0.5 - 0.5 * Math.cos(PI * n / HOP), x = 2 * PI * (n + HOP) / FFT;
+    let k = 0;
+    for (let i = 0; i < 4; i++) k += KERNEL[i] * Math.cos(i * x);
+    shape[n] = hann / k;
+  }
+  return { twRe, twIm, bitrev, window, shape };
+})();
+
+// The bins of one frame of a mode of `cycles` per sample decaying by `s` per
+// sample. Writes TAPS complex values at tap[at] and returns the bin of the first.
+// Each is a sum of seven geometric series; only 14 different ones are needed,
+// all with the same numerator.
+const gRe = new Float64Array(14), gIm = new Float64Array(14);
+const STEP_RE = Math.cos(2 * PI / FFT), STEP_IM = Math.sin(2 * PI / FFT);
+
+function spectralTaps(cycles, s, tap, at) {
+  const b = cycles * FFT, whole = Math.floor(b), first = whole - TAPS / 2 + 1;
+  const decay = Math.exp(-s), end = Math.exp(-s * FFT);
+  const nr = 1 - end * Math.cos(2 * PI * b), ni = -end * Math.sin(2 * PI * b);
+  const lowest = b - whole - 7;
+  let c = Math.cos(2 * PI * lowest / FFT), sn = Math.sin(2 * PI * lowest / FFT);
+  for (let u = 0; u < 14; u++) {
+    const dr = 1 - decay * c, di = -decay * sn, d = dr * dr + di * di;
+    if (d < 1e-24) { gRe[u] = FFT; gIm[u] = 0; }
+    else { gRe[u] = (nr * dr + ni * di) / d; gIm[u] = (ni * dr - nr * di) / d; }
+    const x = c * STEP_RE - sn * STEP_IM;
+    sn = c * STEP_IM + sn * STEP_RE;
+    c = x;
+  }
+  const grow = Math.exp(s * HOP) / FFT, ar = grow * Math.cos(2 * PI * b * HOP / FFT),
+    ai = -grow * Math.sin(2 * PI * b * HOP / FFT);
+  const k0 = KERNEL[0], k1 = 0.5 * KERNEL[1], k2 = 0.5 * KERNEL[2], k3 = 0.5 * KERNEL[3];
+  for (let j = 0; j < TAPS; j++) {
+    const u = 10 - j;
+    const xr = k0 * gRe[u] + k1 * (gRe[u - 1] + gRe[u + 1]) + k2 * (gRe[u - 2] + gRe[u + 2]) + k3 * (gRe[u - 3] + gRe[u + 3]);
+    const xi = k0 * gIm[u] + k1 * (gIm[u - 1] + gIm[u + 1]) + k2 * (gIm[u - 2] + gIm[u + 2]) + k3 * (gIm[u - 3] + gIm[u + 3]);
+    tap[at + 2 * j] = ar * xr - ai * xi;
+    tap[at + 2 * j + 1] = ar * xi + ai * xr;
+  }
+  return first;
+}
+
+// In-place inverse FFT of length FFT on re[TAPS...], im[TAPS...], unscaled; the
+// output is in bit-reversed order.
+function inverseFft(re, im) {
+  const { twRe, twIm } = spectral;
+  for (let h = FFT / 2; h >= 1; h >>= 1)
+    for (let i = TAPS; i < TAPS + FFT; i += 2 * h)
+      for (let k = 0; k < h; k++) {
+        const a = i + k, b = a + h, wr = twRe[h - 1 + k], wi = twIm[h - 1 + k];
+        const ar = re[a], ai = im[a], br = re[b], bi = im[b];
+        const dr = ar - br, di = ai - bi;
+        re[a] = ar + br;
+        im[a] = ai + bi;
+        re[b] = dr * wr - di * wi;
+        im[b] = dr * wi + di * wr;
+      }
+}
+
 // a layer of a key: transposed and at the output rate, modes longest-lived first
 function buildProgram(m, s, ratio, start) {
   const keep = [];
   for (let i = 0; i < s.nModes; i++) if (s.freq[i] * ratio < 0.49 * m.rate) keep.push(i);
   const n = keep.length, padded = Math.max(LANES, Math.ceil(n / LANES) * LANES);
   const p = { sample: s, n, padded, ratio, start };      // arrays padded with silent modes
-  for (const name of ["cr", "ci", "aLre", "aLim", "aRre", "aRim", "z0re", "z0im", "life", "gainUp", "gainDown"])
+  for (const name of ["cr", "ci", "aLre", "aLim", "aRre", "aRim", "z0re", "z0im", "life", "gainUp", "gainDown",
+    "hr", "hi"])
     p[name] = new Float32Array(padded);
+  p.tap = new Float32Array(2 * TAPS * padded);          // each mode's spectrum in one frame ...
+  p.bin = new Int32Array(padded);                       // ... and its first bin
   keep.forEach((i, j) => {
     const f = s.freq[i] * ratio, sg = s.sigma[i] * ratio;
     const w = 2 * PI * f / m.rate, r = Math.exp(-sg / m.rate);
     p.cr[j] = r * Math.cos(w);
     p.ci[j] = r * Math.sin(w);
+    const hop = Math.pow(r, HOP);
+    p.hr[j] = hop * Math.cos(w * HOP);
+    p.hi[j] = hop * Math.sin(w * HOP);
+    p.bin[j] = spectralTaps(f / m.rate, sg / m.rate, p.tap, 2 * TAPS * j);
     p.aLre[j] = s.aLre[i]; p.aLim[j] = s.aLim[i];
     p.aRre[j] = s.aRre[i]; p.aRim[j] = s.aRim[i];
     // the phase at `start` is that of the untransposed recording
@@ -321,14 +416,54 @@ function partialGains(near, other, key, limitHz, gain) {
   }
 }
 
-// the resonators of one key's open strings
+// overlap of the template at t[ta] (from bin tb) and u[ua] (from ub), u conjugated;
+// with mirror, t's image at minus its frequency (conjugated) instead of t
+function overlap(t, ta, tb, u, ua, ub, mirror, out, at) {
+  let sr = 0, si = 0;
+  for (let j = 0; j < TAPS; j++) {
+    const k = (mirror ? -(tb + j) : tb + j) - ub;
+    if (k < 0 || k >= TAPS) continue;
+    const ar = t[ta + 2 * j], ai = mirror ? -t[ta + 2 * j + 1] : t[ta + 2 * j + 1];
+    const br = u[ua + 2 * k], bi = -u[ua + 2 * k + 1];
+    sr += ar * br - ai * bi;
+    si += ar * bi + ai * br;
+  }
+  out[at] = sr;
+  out[at + 1] = si;
+}
+
+// the modes of program p that reach the strings of bank b
+function findNear(p, b) {
+  const start = new Int32Array(PARTIALS + 1), modes = [], values = [], x = new Float32Array(4);
+  for (let k = 0; k < b.n; k++) {
+    start[k] = modes.length;
+    for (let j = 0; j < p.n; j++) {
+      const apart = p.bin[j] - b.bin[k];
+      if ((apart >= TAPS || apart <= -TAPS) && p.bin[j] + b.bin[k] > 0) continue;
+      overlap(p.tap, 2 * TAPS * j, p.bin[j], b.tap, 2 * TAPS * k, b.bin[k], false, x, 0);
+      overlap(p.tap, 2 * TAPS * j, p.bin[j], b.tap, 2 * TAPS * k, b.bin[k], true, x, 2);
+      if (!x[0] && !x[1] && !x[2] && !x[3]) continue;
+      modes.push(j);
+      values.push(x[0], x[1], x[2], x[3]);
+    }
+  }
+  start.fill(modes.length, b.n);
+  p.nearStart = start;
+  p.nearMode = Int32Array.from(modes);
+  p.near = Float32Array.from(values);
+}
+
+// the resonators of one key's open strings, one step per frame
 function buildBank(m, key) {
   let p = null;
   for (let l = m.nLayers - 2; l >= 0 && !p; l--) p = m.program[key][l];       // a medium-loud layer
   for (let l = 0; l < m.nLayers && !p; l++) p = m.program[key][l];
-  const bank = { n: 0, freq: [] };
-  for (const name of ["cr", "ci", "in", "outL", "outR"]) bank[name] = new Float32Array(PARTIALS);
+  const bank = { n: 0, freq: [], bin: new Int32Array(PARTIALS), tap: new Float32Array(2 * TAPS * PARTIALS) };
+  for (const name of ["hr", "hi", "couple", "lateRe", "lateIm", "outL", "outR"])
+    bank[name] = new Float32Array(PARTIALS);
   if (!p) return bank;
+  let power = 0;                                        // sum of the kernel squared
+  for (const w of spectral.window) power += w * w;
   const s = p.sample, all = [];
   for (let i = 0; i < s.nModes; i++) {
     const f = s.freq[i] * p.ratio;
@@ -341,15 +476,20 @@ function buildBank(m, key) {
   for (const q of all) {
     if (bank.n >= PARTIALS || q.amp < 0.01 * all[0].amp) break;
     if (bank.freq.some((f) => Math.abs(q.f - f) < spacing)) continue;
-    const r = Math.exp(-clamp(q.sigma, MIN_SIGMA, MAX_SIGMA) / m.rate), w = 2 * PI * q.f / m.rate;
+    const sigma = clamp(q.sigma, MIN_SIGMA, MAX_SIGMA);
+    const r = Math.exp(-sigma / m.rate), w = 2 * PI * q.f / m.rate, hop = Math.pow(r, HOP);
     const k = bank.n++;
     bank.freq.push(q.f);
-    bank.cr[k] = r * Math.cos(w);
-    bank.ci[k] = r * Math.sin(w);
-    bank.in[k] = COUPLING / m.rate * Math.sqrt(q.amp / all[0].amp);
+    bank.hr[k] = hop * Math.cos(w * HOP);
+    bank.hi[k] = hop * Math.sin(w * HOP);
+    bank.couple[k] = COUPLING / m.rate * Math.sqrt(q.amp / all[0].amp) * HOP * FFT / power;
+    bank.lateRe[k] = Math.cos(3 * HOP * w) / FFT;       // the direct sound's projection is 3 hops older
+    bank.lateIm[k] = Math.sin(3 * HOP * w) / FFT;
     bank.outL[k] = q.aL / q.amp;
     bank.outR[k] = q.aR / q.amp;
+    bank.bin[k] = spectralTaps(q.f / m.rate, sigma / m.rate, bank.tap, 2 * TAPS * k);
   }
+  for (let l = 0; l < m.nLayers; l++) if (m.program[key][l]) findNear(m.program[key][l], bank);
   return bank;
 }
 
@@ -417,39 +557,45 @@ export class Engine {
     this.maxVoices = maxVoices;
     this.param = { ...DEFAULTS };
     this.pedal = 0;
-    this.rng = 0x9e3779b9;
     this.resGain = 1;
-    const n = model.maxModes;
+    const n = model.maxModes, bands = model.nBands;
     this.voices = Array.from({ length: maxVoices + SPARE_VOICES }, () => ({
       active: false,
       re: new Float64Array(n), im: new Float64Array(n),
       aLre: new Float64Array(n), aLim: new Float64Array(n),
       aRre: new Float64Array(n), aRim: new Float64Array(n),
-      noisePos: [0, 0],
-      noiseAmp: [new Float64Array(model.nBands), new Float64Array(model.nBands)],
+      fr: new Float64Array(n), fi: new Float64Array(n),     // phasors at the next frame
+      pRe: new Float64Array(n), pIm: new Float64Array(n),   // amplitudes in the spectrum
+      qRe: new Float64Array(n), qIm: new Float64Array(n),
+      noiseGain: new Float64Array(bands),                   // the low-pass's power gain per band
+      z1: [new Float64Array(2), new Float64Array(2)],       // low-pass: first hops' modes, attack
+      z2: [new Float64Array(2), new Float64Array(2)],
     }));
     this.held = new Uint8Array(KEYS);
-    this.hasOwn = new Uint8Array(KEYS);
-    this.own = Array.from({ length: KEYS }, () => new Float64Array(BLOCK));
-    this.bus = new Float64Array(BLOCK);
+    this.clock = 0;                                         // samples rendered
+    this.specRe = new Float64Array(SPEC);
+    this.specIm = new Float64Array(SPEC);
+    this.ola = Array.from({ length: 4 }, () => new Float64Array(HOP));  // left, right ready; left, right tails
+    this.direct = new Float64Array(FFT);                    // the voices' direct sound, mono, a ring
+    this.mono = new Float64Array(2 * (FFT / 2 + 2 * TAPS));     // what the strings hear: the voices' frame ...
+    this.heard = new Float64Array(2 * (FFT / 2 + 2 * TAPS));    // ... and their direct sound
+    this.young = new Uint8Array(KEYS);                      // the key's attack is still in `direct`
+    this.noisePower = [new Float64Array(bands), new Float64Array(bands)];
+    this.noiseAmp = [new Float64Array(bands), new Float64Array(bands)];
+    this.noisePos = [0, NOISE_LEN / 2];
     this.resRe = Array.from({ length: KEYS }, () => new Float64Array(PARTIALS));
     this.resIm = Array.from({ length: KEYS }, () => new Float64Array(PARTIALS));
+    this.ownRe = new Float64Array(KEYS * PARTIALS);         // this frame: the key's own voices
+    this.ownIm = new Float64Array(KEYS * PARTIALS);
     this.ringing = new Uint8Array(KEYS);
     // scratch buffers, so that rendering does not allocate
     this.l = new Float64Array(BLOCK);
     this.r = new Float64Array(BLOCK);
-    this.resL = new Float64Array(BLOCK);
-    this.resR = new Float64Array(BLOCK);
-    this.drive = new Float64Array(BLOCK);
+    this.al = new Float64Array(BLOCK);
+    this.ar = new Float64Array(BLOCK);
   }
 
   setParam(name, value) { this.param[name] = value; }
-
-  random() {
-    let x = this.rng;
-    x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
-    return (this.rng = x >>> 0);
-  }
 
   allocate() {
     let sounding = 0, quietest = null, fading = null, free = null, best = 0, bestFading = 0;
@@ -520,10 +666,9 @@ export class Engine {
       }
     }
     v.attackGain = before > 0 ? Math.sqrt(after / before) : 1;
-    v.noisePos[0] = this.random();
-    v.noisePos[1] = this.random();
-    v.noiseAmp[0].fill(0);
-    v.noiseAmp[1].fill(0);
+    // renderModes plays the fade-in, and the voice until the next frame
+    v.spectral = Math.ceil((this.clock + Math.floor(RAMP_S * m.rate)) / HOP) * HOP;
+    v.frameLevel = 0;
 
     // the SFZ low-passes its softest layer; open the filter gradually
     v.lowpass = !m.recordedDynamics && velocity < m.centre[0];
@@ -534,8 +679,36 @@ export class Engine {
       v.b0 = (1 - Math.cos(w0)) / 2 / a0;
       v.a1 = -2 * Math.cos(w0) / a0;
       v.a2 = (1 - alpha) / a0;
-      v.z1 = [0, 0];
-      v.z2 = [0, 0];
+      for (const z of [...v.z1, ...v.z2]) z.fill(0);
+    }
+    for (let b = 0; b < m.nBands; b++) {                    // its power gain at the band's centre
+      let g = 1;
+      if (v.lowpass) {
+        const w = PI * (m.bandHz[b] + m.bandHz[b + 1]) / m.rate;
+        const zr = Math.cos(w), zi = -Math.sin(w), z2r = zr * zr - zi * zi, z2i = 2 * zr * zi;
+        const nr = v.b0 * (1 + 2 * zr + z2r), ni = v.b0 * (2 * zi + z2i);
+        const dr = 1 + v.a1 * zr + v.a2 * z2r, di = v.a1 * zi + v.a2 * z2i;
+        g = (nr * nr + ni * ni) / (dr * dr + di * di);
+      }
+      v.noiseGain[b] = g;
+    }
+    // the modes' amplitudes in the spectrum, P = (aL + i aR) / 2 and Q = (conj aL + i conj aR) / 2,
+    // times the low-pass's response to the mode (H at z = cr + i ci for P, conj H for Q)
+    for (let k = 0; k < p.padded; k++) {
+      let hr = 1, hi = 0;
+      const c2 = p.cr[k] ** 2 + p.ci[k] ** 2;
+      if (v.lowpass && c2 > 0) {
+        const zr = p.cr[k] / c2, zi = -p.ci[k] / c2;        // 1 / z
+        const z2r = zr * zr - zi * zi, z2i = 2 * zr * zi;
+        const nr = v.b0 * (1 + 2 * zr + z2r), ni = v.b0 * (2 * zi + z2i);
+        const dr = 1 + v.a1 * zr + v.a2 * z2r, di = v.a1 * zi + v.a2 * z2i, d = dr * dr + di * di;
+        hr = (nr * dr + ni * di) / d;
+        hi = (ni * dr - nr * di) / d;
+      }
+      const pr = 0.5 * (v.aLre[k] - v.aRim[k]), pi = 0.5 * (v.aLim[k] + v.aRre[k]);
+      const qr = 0.5 * (v.aLre[k] + v.aRim[k]), qi = 0.5 * (v.aRre[k] - v.aLim[k]);
+      v.pRe[k] = hr * pr - hi * pi; v.pIm[k] = hr * pi + hi * pr;
+      v.qRe[k] = hr * qr + hi * qi; v.qIm[k] = hr * qi - hi * qr;
     }
   }
 
@@ -557,6 +730,7 @@ export class Engine {
     this.held.fill(0);
     for (const v of this.voices) v.active = false;
     this.clearResonance();
+    for (const a of [...this.ola, ...this.noiseAmp, this.direct]) a.fill(0);
   }
 
   clearResonance() {
@@ -614,28 +788,58 @@ export class Engine {
     }
   }
 
-  addNoise(v, srcTime, frames) {
+  // A voice's noise is independent of every other's, so only the sum of their
+  // powers per band matters: one noise per band is played for all (renderNoise).
+  addNoise(v, srcTime, gain) {
     const m = this.m;
     let fade = 1;
     if (srcTime < NOISE_FADE_S) fade = 0;
     else if (srcTime < ATTACK_S) fade = Math.sin(PI / 2 * (srcTime - NOISE_FADE_S) / (ATTACK_S - NOISE_FADE_S));
     const past = srcTime - v.prog.sample.seconds;
     if (past > 0) fade *= past < 1 ? 1 - past : 0;          // the floor must not drone on
-    fade *= this.param.noise;
-
+    fade *= this.param.noise * gain;
+    if (fade <= 0) return;
     for (let c = 0; c < 2; c++) {
-      const out = c ? this.r : this.l, pos = v.noisePos[c];
+      const power = this.noisePower[c];
       for (let b = 0; b < m.nBands; b++) {
         const db = (1 - v.t) * noiseDb(m, v.lo.sample, srcTime, c, b)
                  + v.t * noiseDb(m, v.hi.sample, srcTime, c, b);
-        const target = fade * Math.sqrt(Math.pow(10, db / 10) * m.bandVar[b]);
-        const amp = v.noiseAmp[c][b];
-        v.noiseAmp[c][b] = target;
+        power[b] += fade * fade * Math.pow(10, db / 10) * m.bandVar[b] * v.noiseGain[b];
+      }
+    }
+  }
+
+  renderNoise(left, right, at, frames) {
+    const m = this.m, direct = this.direct, base = this.clock % FFT, gain = this.param.gain;
+    for (let c = 0; c < 2; c++) {
+      const out = c ? right : left, pos = this.noisePos[c];
+      for (let b = 0; b < m.nBands; b++) {
+        const target = Math.sqrt(this.noisePower[c][b]), amp = this.noiseAmp[c][b];
+        this.noiseAmp[c][b] = target;
         if (amp < 1e-7 && target < 1e-7) continue;
         const step = (target - amp) / frames, tab = m.noise[b];
-        for (let n = 0; n < frames; n++) out[n] += (amp + step * n) * tab[(pos + n) & (NOISE_LEN - 1)];
+        for (let n = 0; n < frames; n++) {
+          const x = (amp + step * n) * tab[(pos + n) & (NOISE_LEN - 1)];
+          out[at + n] += gain * x;
+          direct[base + n] += 0.5 * x;
+        }
       }
-      v.noisePos[c] = (pos + frames) >>> 0;
+      this.noisePos[c] = (pos + frames) >>> 0;
+    }
+  }
+
+  lowpass(v, which, left, right, frames) {                  // transposed direct form II
+    for (let c = 0; c < 2; c++) {
+      const buf = c ? right : left;
+      let z1 = v.z1[which][c], z2 = v.z2[which][c];
+      for (let n = 0; n < frames; n++) {
+        const x = buf[n], y = v.b0 * x + z1;
+        z1 = 2 * v.b0 * x - v.a1 * y + z2;
+        z2 = v.b0 * x - v.a2 * y;
+        buf[n] = y;
+      }
+      v.z1[which][c] = z1;
+      v.z2[which][c] = z2;
     }
   }
 
@@ -645,41 +849,47 @@ export class Engine {
     const srcTime = p.start + elapsed * p.ratio;
 
     while (v.nModes > 0 && p.life[v.nModes - LANES] < elapsed) v.nModes -= LANES;   // died
-    this.renderModes(v, frames);
-
-    const ramp = Math.floor(RAMP_S * rate);
-    for (let n = 0; n < frames && v.age + n < ramp; n++) {
-      const g = (v.age + n) / ramp;
-      l[n] *= g;
-      r[n] *= g;
+    if (this.clock < v.spectral + HOP) {                    // the first hops, sample by sample
+      this.renderModes(v, frames);
+      const ramp = Math.floor(RAMP_S * rate);
+      for (let n = 0; n < frames && v.age + n < ramp; n++) {
+        const g = (v.age + n) / ramp;
+        l[n] *= g;
+        r[n] *= g;
+      }
+      if (v.lowpass) this.lowpass(v, 0, l, r, frames);
+      for (let n = 0; n < frames; n++) {                    // fading out as the frames fade in
+        const t = this.clock + n - v.spectral;
+        if (t < 0) continue;
+        const w = 0.5 + 0.5 * Math.cos(PI * t / HOP);
+        l[n] *= w;
+        r[n] *= w;
+      }
+    } else {
+      l.fill(0);
+      r.fill(0);
     }
 
     // stored hammer transient
-    const s = p.sample, a = s.attack, ag = v.attackGain * this.param.attack;
+    const s = p.sample, a = s.attack;
     let pos = p.start * rate + v.age * p.ratio;
-    for (let n = 0; n < frames; n++, pos += p.ratio) {
-      const i = Math.floor(pos);
-      if (i + 1 >= s.attackFrames) break;
-      const x = pos - i, j = 2 * i;
-      l[n] += ag * (a[j] + x * (a[j + 2] - a[j]));
-      r[n] += ag * (a[j + 1] + x * (a[j + 3] - a[j + 1]));
-    }
-
-    this.addNoise(v, srcTime, frames);
-
-    if (v.lowpass)                                          // transposed direct form II
-      for (let c = 0; c < 2; c++) {
-        const buf = c ? r : l;
-        let z1 = v.z1[c], z2 = v.z2[c];
-        for (let n = 0; n < frames; n++) {
-          const x = buf[n], y = v.b0 * x + z1;
-          z1 = 2 * v.b0 * x - v.a1 * y + z2;
-          z2 = v.b0 * x - v.a2 * y;
-          buf[n] = y;
-        }
-        v.z1[c] = z1;
-        v.z2[c] = z2;
+    if (Math.floor(pos) + 1 < s.attackFrames) {
+      const al = this.al, ar = this.ar, ag = v.attackGain * this.param.attack;
+      al.fill(0);
+      ar.fill(0);
+      for (let n = 0; n < frames; n++, pos += p.ratio) {
+        const i = Math.floor(pos);
+        if (i + 1 >= s.attackFrames) break;
+        const x = pos - i, j = 2 * i;
+        al[n] = ag * (a[j] + x * (a[j + 2] - a[j]));
+        ar[n] = ag * (a[j + 1] + x * (a[j + 3] - a[j + 1]));
       }
+      if (v.lowpass) this.lowpass(v, 1, al, ar, frames);
+      for (let n = 0; n < frames; n++) {
+        l[n] += al[n];
+        r[n] += ar[n];
+      }
+    }
 
     // envelope: dampers, retrigger or stealing, and the end of the recording
     let decay = v.killRate;
@@ -688,128 +898,226 @@ export class Engine {
     const past = srcTime - s.seconds;
     const tail = past <= 0 ? 1 : past < TAIL_S ? 1 - past / TAIL_S : 0;
     const g0 = v.env * v.gain * tail, g1 = next * v.gain * tail;
-    const step = (g1 - g0) / frames, own = this.own[v.key];
+    this.addNoise(v, srcTime, g1);
+    const step = (g1 - g0) / frames, direct = this.direct, base = this.clock % FFT;
     let peak = 0;
-    if (!this.hasOwn[v.key]) {
-      own.fill(0);
-      this.hasOwn[v.key] = 1;
-    }
     for (let n = 0; n < frames; n++) {
       const g = g0 + step * n, out = g * this.param.gain;
-      const mono = g * 0.5 * (l[n] + r[n]);
-      own[n] += mono;
-      this.bus[n] += mono;
+      direct[base + n] += g * 0.5 * (l[n] + r[n]);
       left[at + n] += out * l[n];
       right[at + n] += out * r[n];
       const mag = g * (Math.abs(l[n]) + Math.abs(r[n]));
       if (mag > peak) peak = mag;
     }
     v.env = next;
-    v.level = peak;
+    v.level = peak + v.frameLevel;
     v.age += frames;
-    if (next < 1e-4 || tail <= 0 || (elapsed > 0.2 && peak < 2e-6)) v.active = false;
+    if (next < 1e-4 || tail <= 0 || (elapsed > 0.2 && v.level < 2e-6)) v.active = false;
   }
 
-  resonateKey(key, drive, open, damping, frames) {
-    const b = this.m.bank[key];
-    if (!b.n || (open <= 0 && !this.ringing[key])) return;
-    const shrink = Math.exp(-damping / this.m.rate), accL = this.resL, accR = this.resR;
-    const used = Math.ceil(b.n / LANES) * LANES;
+  // ---- frames: all voices and strings in one spectrum -----------------------
+
+  // Add a template to the frame's spectrum: scaled by (ar, ai) at its frequency
+  // and, conjugated, by (br, bi) at minus its frequency.
+  addTemplate(tap, t, bin, ar, ai, br, bi) {
+    const yr = this.specRe, yi = this.specIm;
+    let u = TAPS + bin, d = TAPS + FFT - bin;
+    for (let j = 0; j < TAPS; j++, u++, d--, t += 2) {
+      const tr = tap[t], ti = tap[t + 1];
+      yr[u] += ar * tr - ai * ti;
+      yi[u] += ar * ti + ai * tr;
+      yr[d] += br * tr + bi * ti;
+      yi[d] += bi * tr - br * ti;
+    }
+  }
+
+  // A voice's modes into the frame's spectrum. With `strings`, each mode's share
+  // of its key's strings' drive is noted, to be taken out again. Then the
+  // phasors move on by one hop.
+  voiceFrame(v, strings) {
+    const m = this.m, p = v.prog, fr = v.fr, fi = v.fi;
+    if (this.clock === v.spectral) {                        // the handover from renderModes
+      fr.set(v.re);
+      fi.set(v.im);
+    }
+    // the envelope at the frame's centre, assuming the dampers stay as they are
+    const rate = m.rate;
+    let decay = v.killRate;
+    if (!v.keyDown) decay += m.damperRate[v.key] * this.param.damper * (1 - pedalHold(this.pedal));
+    const past = p.start + (v.age + HOP) / rate * p.ratio - p.sample.seconds;
+    const tail = past <= 0 ? 1 : past < TAIL_S ? 1 - past / TAIL_S : 0;
+    const g = v.gain * tail * v.env * Math.exp(-decay * HOP / rate);
+    const live = Math.min(v.nModes, p.n), pRe = v.pRe, pIm = v.pIm, qRe = v.qRe, qIm = v.qIm;
+
+    if (strings) {
+      const b = m.bank[v.key], near = p.near, own = v.key * PARTIALS;
+      for (let k = 0; k < b.n; k++)
+        for (let j = p.nearStart[k], end = p.nearStart[k + 1]; j < end; j++) {
+          const i = p.nearMode[j];
+          if (i >= live) continue;
+          // w = A u / 2, A = ((1 - i) P + (1 + i) conj Q) / 2 the mode's mono amplitude
+          const ar = 0.25 * (pRe[i] + pIm[i] + qRe[i] + qIm[i]);
+          const ai = 0.25 * (pIm[i] - pRe[i] + qRe[i] - qIm[i]);
+          const ur = g * fr[i], ui = g * fi[i];
+          const wr = ar * ur - ai * ui, wi = ar * ui + ai * ur;
+          const cr = near[4 * j], ci = near[4 * j + 1], mr = near[4 * j + 2], mi = near[4 * j + 3];
+          this.ownRe[own + k] += wr * cr - wi * ci + wr * mr + wi * mi;
+          this.ownIm[own + k] += wr * ci + wi * cr + wr * mi - wi * mr;
+        }
+    }
+
+    const tap = p.tap, bin = p.bin, hr = p.hr, hi = p.hi;
     let level = 0;
-    const stateRe = this.resRe[key], stateIm = this.resIm[key];
-    for (let k = 0; k < used; k += 4) {                     // four at a time, as above
-      let re0 = stateRe[k], im0 = stateIm[k];
-      const c0 = shrink * b.cr[k], s0 = shrink * b.ci[k], u0 = b.in[k] * open;
-      const p0 = b.outL[k], q0 = b.outR[k];
-      let re1 = stateRe[k + 1], im1 = stateIm[k + 1];
-      const c1 = shrink * b.cr[k + 1], s1 = shrink * b.ci[k + 1], u1 = b.in[k + 1] * open;
-      const p1 = b.outL[k + 1], q1 = b.outR[k + 1];
-      let re2 = stateRe[k + 2], im2 = stateIm[k + 2];
-      const c2 = shrink * b.cr[k + 2], s2 = shrink * b.ci[k + 2], u2 = b.in[k + 2] * open;
-      const p2 = b.outL[k + 2], q2 = b.outR[k + 2];
-      let re3 = stateRe[k + 3], im3 = stateIm[k + 3];
-      const c3 = shrink * b.cr[k + 3], s3 = shrink * b.ci[k + 3], u3 = b.in[k + 3] * open;
-      const p3 = b.outL[k + 3], q3 = b.outR[k + 3];
-      for (let n = 0; n < frames; n++) {
-        const d = drive[n];
-        const x0 = re0 * c0 - im0 * s0 + u0 * d;
-        im0 = re0 * s0 + im0 * c0;
-        re0 = x0;
-        const x1 = re1 * c1 - im1 * s1 + u1 * d;
-        im1 = re1 * s1 + im1 * c1;
-        re1 = x1;
-        const x2 = re2 * c2 - im2 * s2 + u2 * d;
-        im2 = re2 * s2 + im2 * c2;
-        re2 = x2;
-        const x3 = re3 * c3 - im3 * s3 + u3 * d;
-        im3 = re3 * s3 + im3 * c3;
-        re3 = x3;
-        accL[n] += p0 * x0 + p1 * x1 + p2 * x2 + p3 * x3;
-        accR[n] += q0 * x0 + q1 * x1 + q2 * x2 + q3 * x3;
-      }
-      stateRe[k] = re0;
-      stateIm[k] = im0;
-      level = Math.max(level, Math.abs(re0) + Math.abs(im0));
-      stateRe[k + 1] = re1;
-      stateIm[k + 1] = im1;
-      level = Math.max(level, Math.abs(re1) + Math.abs(im1));
-      stateRe[k + 2] = re2;
-      stateIm[k + 2] = im2;
-      level = Math.max(level, Math.abs(re2) + Math.abs(im2));
-      stateRe[k + 3] = re3;
-      stateIm[k + 3] = im3;
-      level = Math.max(level, Math.abs(re3) + Math.abs(im3));
+    for (let k = 0; k < live; k++) {
+      const zr = g * fr[k], zi = g * fi[k];
+      const pr = pRe[k], pi = pIm[k], qr = qRe[k], qi = qIm[k];
+      this.addTemplate(tap, 2 * TAPS * k, bin[k],
+        pr * zr - pi * zi, pr * zi + pi * zr,               // P u
+        qr * zr + qi * zi, qi * zr - qr * zi);              // Q conj(u)
+      level += (Math.abs(pr) + Math.abs(pi) + Math.abs(qr) + Math.abs(qi)) * (Math.abs(zr) + Math.abs(zi));
+      const x = fr[k] * hr[k] - fi[k] * hi[k];
+      fi[k] = fr[k] * hi[k] + fi[k] * hr[k];
+      fr[k] = x;
     }
-    this.ringing[key] = level > QUIET ? 1 : 0;
-    if (!this.ringing[key]) {
-      this.resRe[key].fill(0);
-      this.resIm[key].fill(0);
+    v.frameLevel = 2 * level;
+  }
+
+  // One frame of one key's strings. `direct` says whether this key may listen to
+  // the voices' direct sound.
+  resonateKey(k, open, damping, direct, gain) {
+    const b = this.m.bank[k];
+    if (!b.n || (open <= 0 && !this.ringing[k])) return;
+    const shrink = Math.exp(-damping * HOP / this.m.rate), tap = b.tap, mono = this.mono, heard = this.heard;
+    const stateRe = this.resRe[k], stateIm = this.resIm[k];
+    let level = 0;
+    for (let s = 0; s < b.n; s++) {
+      const t = 2 * TAPS * s, x = 2 * (b.bin[s] + TAPS);
+      let dr = -this.ownRe[k * PARTIALS + s], di = -this.ownIm[k * PARTIALS + s], hr = 0, hi = 0;
+      for (let j = 0; j < 2 * TAPS; j += 2) {               // projections on the string's template
+        const tr = tap[t + j], ti = tap[t + j + 1];
+        const xr = mono[x + j], xi = mono[x + j + 1], yr = heard[x + j], yi = heard[x + j + 1];
+        dr += xr * tr + xi * ti;
+        di += xi * tr - xr * ti;
+        hr += yr * tr + yi * ti;
+        hi += yi * tr - yr * ti;
+      }
+      if (direct) {
+        dr += hr * b.lateRe[s] - hi * b.lateIm[s];
+        di += hr * b.lateIm[s] + hi * b.lateRe[s];
+      }
+      // the string as it was at the frame start goes into the spectrum ...
+      const zr = stateRe[s], zi = stateIm[s];
+      const pr = 0.5 * gain * b.outL[s], pi = 0.5 * gain * b.outR[s];        // P = Q, real outputs
+      this.addTemplate(tap, t, b.bin[s], pr * zr - pi * zi, pr * zi + pi * zr,
+        pr * zr + pi * zi, pi * zr - pr * zi);
+      // ... and takes this frame's drive
+      const sr = shrink * b.hr[s], si = shrink * b.hi[s], c = open * b.couple[s];
+      const nr = zr * sr - zi * si + c * dr, ni = zr * si + zi * sr + c * di;
+      stateRe[s] = nr;
+      stateIm[s] = ni;
+      level = Math.max(level, Math.abs(nr) + Math.abs(ni));
+    }
+    this.ringing[k] = level > QUIET ? 1 : 0;
+    if (!this.ringing[k]) {                                 // also keeps denormals out
+      stateRe.fill(0);
+      stateIm.fill(0);
     }
   }
 
-  renderResonance(left, right, at, frames) {
-    const m = this.m;
-    const target = this.param.resonance >= 0.5 ? Math.max(this.param.resonanceLevel, 0) : 0;
-    const from = this.resGain;
-    if (from === 0 && target === 0) return;                 // off: costs nothing
-    const most = frames / (SWITCH_S * m.rate);
-    const to = clamp(target, from - most, from + most);
-    this.resGain = to;
+  fold(y) {                                                 // bins written past either end wrap round
+    for (let j = 1; j <= TAPS; j++) {
+      y[TAPS + FFT - j] += y[TAPS - j];
+      y[TAPS + j - 1] += y[TAPS + FFT + j - 1];
+      y[TAPS - j] = y[TAPS + FFT + j - 1] = 0;
+    }
+  }
 
-    this.resL.fill(0);
-    this.resR.fill(0);
-    const hold = pedalHold(this.pedal);
-    for (let k = 0; k < KEYS; k++) {
-      const damper = m.damperRate[k];
-      const open = this.held[k] || damper <= 0 ? 1 : hold;
-      const damping = this.held[k] ? 0 : damper * this.param.damper * (1 - hold);
-      let x = this.bus;
-      if (this.hasOwn[k]) {                                 // a string does not drive itself
-        for (let n = 0; n < frames; n++) this.drive[n] = this.bus[n] - this.own[k][n];
-        x = this.drive;
+  // The next frame: what the strings hear, the voices' modes, the strings, and
+  // the inverse FFT into the overlap-add.
+  engineFrame() {
+    const m = this.m, yr = this.specRe, yi = this.specIm, { bitrev, window, shape } = spectral;
+    const target = this.param.resonance >= 0.5 ? Math.max(this.param.resonanceLevel, 0) : 0;
+    const strings = target > 0 || this.resGain > 0;
+
+    if (strings) {                              // the direct sound's spectrum, the last FFT samples
+      const at = this.clock % FFT;
+      for (let n = 0; n < FFT; n++) {
+        yr[TAPS + n] = window[n] * this.direct[(at + n) & (FFT - 1)];
+        yi[TAPS + n] = 0;
       }
-      this.resonateKey(k, x, open, damping, frames);
+      inverseFft(yr, yi);                       // of a real signal: the conjugate of the FFT
+      for (let b = -TAPS; b < FFT / 2 + TAPS; b++) {
+        const i = TAPS + bitrev[b & (FFT - 1)];
+        this.heard[2 * (b + TAPS)] = yr[i];
+        this.heard[2 * (b + TAPS) + 1] = -yi[i];
+      }
+      this.ownRe.fill(0);
+      this.ownIm.fill(0);
+      this.young.fill(0);
     }
-    const step = (to - from) / frames, gain = this.param.gain;
-    for (let n = 0; n < frames; n++) {
-      const g = (from + step * n) * gain;
-      left[at + n] += g * this.resL[n];
-      right[at + n] += g * this.resR[n];
+
+    yr.fill(0);
+    yi.fill(0);
+    const young = Math.floor(ATTACK_S * m.rate) + FFT;
+    for (const v of this.voices) {
+      if (!v.active) continue;
+      if (v.age < young) this.young[v.key] = 1;
+      if (this.clock >= v.spectral) this.voiceFrame(v, strings);
     }
-    if (to === 0) this.clearResonance();
+    this.fold(yr);
+    this.fold(yi);
+
+    if (strings) {
+      for (let b = -TAPS; b < FFT / 2 + TAPS; b++) {        // mono = (left + right) / 2
+        const i = TAPS + (b & (FFT - 1)), j = TAPS + (-b & (FFT - 1));
+        const ur = yr[i], ui = yi[i], wr = yr[j], wi = -yi[j];      // Y[b], conj Y[-b]
+        this.mono[2 * (b + TAPS)] = 0.25 * (ur + ui + wr - wi);
+        this.mono[2 * (b + TAPS) + 1] = 0.25 * (ui - ur + wr + wi);
+      }
+      const from = this.resGain, most = HOP / (SWITCH_S * m.rate);
+      const to = clamp(target, from - most, from + most);
+      const hold = pedalHold(this.pedal);
+      for (let k = 0; k < KEYS; k++) {
+        const damper = m.damperRate[k];
+        const open = this.held[k] || damper <= 0 ? 1 : hold;
+        const damping = this.held[k] ? 0 : damper * this.param.damper * (1 - hold);
+        this.resonateKey(k, open, damping, !this.young[k], to);
+      }
+      this.fold(yr);
+      this.fold(yi);
+      this.resGain = to;
+      if (to === 0) this.clearResonance();                  // faded out: forget the strings
+    }
+
+    inverseFft(yr, yi);
+    const [left, right, tailL, tailR] = this.ola;
+    for (let n = 0; n < HOP; n++) {                         // overlap-add the middle half
+      const a = TAPS + bitrev[HOP + n], b = TAPS + bitrev[2 * HOP + n];
+      left[n] = tailL[n] + shape[n] * yr[a];
+      right[n] = tailR[n] + shape[n] * yi[a];
+      tailL[n] = shape[HOP + n] * yr[b];
+      tailR[n] = shape[HOP + n] * yi[b];
+    }
   }
 
   // overwrites left and right (any equal length)
   render(left, right) {
-    const frames = left.length;
-    left.fill(0);
-    right.fill(0);
-    for (let done = 0; done < frames; ) {
-      const n = Math.min(frames - done, BLOCK);
-      this.bus.fill(0);
-      this.hasOwn.fill(0);
+    const frames = left.length, gain = this.param.gain;
+    for (let done = 0; done < frames; ) {       // blocks never cross a multiple of BLOCK
+      const n = Math.min(frames - done, BLOCK - (this.clock % BLOCK));
+      const phase = this.clock % HOP, at = this.clock % FFT;
+      if (phase === 0) this.engineFrame();
+      const [fl, fr] = this.ola;
+      for (let k = 0; k < n; k++) {
+        left[done + k] = gain * fl[phase + k];
+        right[done + k] = gain * fr[phase + k];
+      }
+      this.direct.fill(0, at, at + n);
+      this.noisePower[0].fill(0);
+      this.noisePower[1].fill(0);
       for (const v of this.voices) if (v.active) this.renderVoice(v, left, right, done, n);
-      this.renderResonance(left, right, done, n);
+      this.renderNoise(left, right, done, n);
+      this.clock += n;
       done += n;
     }
   }
