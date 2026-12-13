@@ -9,7 +9,7 @@ Click on the screenshot for a live demo of the player. Then click "Load splendid
 
 <a href="https://mhulden.github.io/1MBGrandPiano"><img src="images/pmod-player-screenshot.png" alt="The browser player: an 88-key keyboard with sound controls" width="50%"></a>
 
-The current main piano model file is just a hair over 1 MB (1,136,533 bytes). The player is 81K in Wasm.
+The current main piano model file (splendid.pmod) is just a hair over 1 MB (1,136,533 bytes). The player is 81K in Wasm.
 
 
 ## Main approach
@@ -125,6 +125,16 @@ analysis/                 Python pipeline: fit the model from the recordings and
 ├── bench.c               times the core playback loop (16384 tones at once)
 └── joint.py              failed experiment: share tones across velocity layers (kept as a record)
 
+engine/
+├── pianomodel.h          the public C API, which is the only header a host program needs.
+├── pm_codec.c            decodes the Opus attack recordings with libopus and resamples them to the playback rate while loading.
+├── pm_engine.c           the real-time player, which handles notes, pedal and dampers and renders each voice's partials, noise and attack.
+├── pm_internal.h         the private structures and functions shared between the engine's source files.
+├── pm_model.c            loads and validates a .pmod file and prepares everything the player needs from it.
+├── PMOD.md               the specification of the .pmod model file format, versions 1 and 2.  
+├── pm_resonance.c        sympathetic resonance, where undamped strings ring along with the notes being played.
+├── README.md             an overview of the engine library, with how to build, test and run it.
+
 tools/                    command-line programs and scripts around the C engine
 ├── pm_render.c           offline renderer: MIDI file or single note to .wav, plus a CPU benchmark
 ├── pm_play.c             live player for Linux: ALSA MIDI keyboard in, sound out
@@ -144,6 +154,7 @@ web/                      the browser player
 ├── reverb.js             optional room reverb (page only, off by default)
 ├── serve.py              small web server, with optional HTTPS for use from another machine
 ├── splendid.pmod         the piano model (copied here by `make web`)
+├── salamander.pmod       the piano model (copied here by `make web`)
 ├── test.mjs              plays the same events through the native engine and both browser engines
 ├── test_decode.py        helper for test.mjs: decodes attacks with libopus to compare against
 ├── package.json          one line, telling node that the .js files are modules
