@@ -52,6 +52,10 @@ is not modelled yet. After seeking, notes already being held are not replayed. M
 the movements or pieces of a set begin, so the page marks the places where playing resumes after
 two seconds with no key held; some of those are only pauses, and some breaks have none.
 
+The keys of a recording are drawn when its sound leaves the loudspeaker, going
+by the output delay the browser reports. Where that is wrong or missing, as it
+can be with Bluetooth, the "Keys later" slider corrects it.
+
 ## How it is put together
 
 | File | What it does |

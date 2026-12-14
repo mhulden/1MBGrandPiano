@@ -13,6 +13,7 @@ export class Sequencer {
     this.clock = 0;             // position in samples
     this.next = 0;              // first event not yet sent
     this.sent = [];             // events sent since `take`
+    this.frame = 0;             // output frame now being rendered
   }
 
   get seconds() { return this.clock / this.rate; }
@@ -34,15 +35,16 @@ export class Sequencer {
     if (value.has(64)) this.send(engine, [0xb0, 64, value.get(64)]);
   }
 
-  send(engine, data) {
+  // `at` is the output frame the event sounds on, for the keyboard shown
+  send(engine, data, at = this.frame) {
     engine.midi(data);
-    this.sent.push(data);
+    this.sent.push([data[0], data[1], data[2], at]);
   }
 
   // let go of everything the recording is holding
   release(engine) {
     engine?.allNotesOff();
-    this.sent.push([0xb0, 123, 0]);
+    this.sent.push([0xb0, 123, 0, this.frame]);
   }
 
   play(engine) {
@@ -84,9 +86,10 @@ export class Sequencer {
     return sent;
   }
 
-  render(engine, left, right) {
+  render(engine, left, right, frame = 0) {
     for (let done = 0; done < left.length; ) {
       let n = left.length - done;
+      this.frame = frame + done;
       if (this.playing) {
         while (this.next < this.events.length && this.due(this.next) <= this.clock)
           this.send(engine, this.events[this.next++].slice(1));
@@ -94,6 +97,7 @@ export class Sequencer {
       }
       engine.render(left.subarray(done, done + n), right.subarray(done, done + n));
       done += n;
+      this.frame = frame + done;
       if (this.playing) {
         this.clock += n;
         if (this.seconds >= this.length) this.pause(engine);

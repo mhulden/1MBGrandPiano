@@ -17,6 +17,7 @@ class PianoProcessor extends AudioWorkletProcessor {
   }
 
   receive(msg) {
+    this.song.frame = currentFrame;
     if (msg.type === "load") {
       this.engine = null;     // let go of the old one before building the next
       try {
@@ -62,11 +63,12 @@ class PianoProcessor extends AudioWorkletProcessor {
     if (!this.engine || !right) return true;
     const t0 = Date.now();      // coarse, but right on average
     const playing = this.song.playing;
-    this.song.render(this.engine, left, right);
+    this.song.render(this.engine, left, right, currentFrame);
     this.busy += Date.now() - t0;
 
     this.sinceSong += left.length;
-    if (playing && (this.sinceSong >= sampleRate / 20 || !this.song.playing)) this.report();
+    // notes are reported at once, the position 20 times a second
+    if (playing && (this.song.sent.length || this.sinceSong >= sampleRate / 20 || !this.song.playing)) this.report();
 
     if (++this.blocks * left.length >= sampleRate / 4) {
       const load = this.busy / (1000 * this.blocks * left.length / sampleRate);

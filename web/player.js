@@ -43,6 +43,7 @@ async function startAudio() {
       say(data.message, true);
     } else if (data.type === "status") {
       $("voices").textContent = data.voices;
+      $("delay").textContent = `${Math.round(1000 * latency())} ms`;
       $("load").textContent = `${Math.round(100 * data.load)} %`;
       meter.getFloatTimeDomainData(meterData);
       const peak = meterData.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
@@ -224,6 +225,10 @@ const sostenuto = (down) => midi([0xb0, 66, down ? 127 : 0]);
 function panic() {
   post({ type: "reset" });
   reverb?.flush();
+  waiting = [];
+  clearKeys();
+}
+function clearKeys() {
   for (const el of keyElements.values()) el.classList.remove("down");
   $("pedal").classList.remove("down");
   $("sostenuto").classList.remove("down");
@@ -337,20 +342,50 @@ function songReport(data) {
   position = data.seconds;
   showSection();
   $("play").textContent = playing ? "Pause" : "Play";
-  for (const [status, a, b] of data.events) {
-    const type = status >> 4;
-    if (type === 9 || type === 8) show(a, type === 9 && b > 0);
-    else if (a === 64) $("pedal").classList.toggle("down", b >= 64);
-    else if (a === 66) $("sostenuto").classList.toggle("down", b >= 64);
-    else if (a === 123) {
-      for (const el of keyElements.values()) el.classList.remove("down");
-      $("pedal").classList.remove("down");
-      $("sostenuto").classList.remove("down");
-    }
+  for (const event of data.events) {
+    if (event[0] >> 4 === 11 && event[1] === 123) {      // all let go: drop what is still waiting
+      waiting = [];
+      clearKeys();
+    } else waiting.push(event);
   }
+  if (waiting.length && !drawing) drawing = requestAnimationFrame(drawDue);
   if (!seeking) $("seek").value = songLength ? data.seconds / songLength : 0;
   $("time").textContent = `${clockText(data.seconds)} / ${clockText(songLength)}`;
 }
+
+// The audio thread is ahead of the loudspeaker by the output latency, so what a
+// recording plays is drawn when it can be heard.
+let waiting = [], drawing = 0;
+
+// seconds from rendering to hearing, as far as the browser tells
+function latency() {
+  if (context.outputLatency > 0) return context.outputLatency + (context.baseLatency || 0);
+  const behind = context.currentTime - (context.getOutputTimestamp?.().contextTime ?? 0);
+  return behind > 0 && behind < 0.5 ? behind : context.baseLatency || 0;
+}
+
+function drawDue() {
+  const late = latency() + Number($("sync").value) / 1000;
+  const heard = (context.currentTime - late) * context.sampleRate;
+  let n = 0;
+  for (; n < waiting.length && waiting[n][3] <= heard; n++) {
+    const [status, a, b] = waiting[n], type = status >> 4;
+    if (type === 9 || type === 8) show(a, type === 9 && b > 0);
+    else if (a === 64) $("pedal").classList.toggle("down", b >= 64);
+    else if (a === 66) $("sostenuto").classList.toggle("down", b >= 64);
+  }
+  waiting.splice(0, n);
+  drawing = waiting.length ? requestAnimationFrame(drawDue) : 0;
+}
+
+// a correction by hand, for what the browser does not report (Bluetooth, mostly)
+function showSync() {
+  const ms = Number($("sync").value);
+  $("sync-value").textContent = `${ms > 0 ? "+" : ""}${ms} ms`;
+}
+$("sync").value = localStorage.getItem("sync") ?? 0;
+$("sync").oninput = () => { showSync(); localStorage.setItem("sync", $("sync").value); };
+showSync();
 
 // audio must run and a piano must be loaded (or on its way) before anything plays
 async function ready() {
