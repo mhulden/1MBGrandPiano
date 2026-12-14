@@ -15,13 +15,18 @@ Building the WebAssembly needs `clang`, `lld`, `wasi-libc` and
 Then open <http://localhost:8000>, pick a piano, press **Load** and allow MIDI
 access when the browser asks. After that, picking another piano loads it at once.
 The menu offers `splendid.pmod`, `salamander.pmod`, `d274-4006.pmod`,
-`d274-mk4.pmod` and `d274-u87.pmod`, whichever of them are in this directory
-(`../analysis/queue.sh` copies the last four here). The file button loads any
+`d274-mk4.pmod`, `d274-u87.pmod`, `headroom-close.pmod` and `headroom-mix.pmod`,
+whichever of them are in this directory (`../analysis/queue.sh` copies all but
+the first here). The file button loads any
 other model.
 
 The Salamander model is made from the Salamander Grand Piano by Alexander Holm,
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/): keep that credit
 wherever the model is passed on.
+
+The two Headroom Piano models are made from the Headroom Piano by Bengt Nilsson,
+SFZ mapping by kinwie, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
+keep that credit and the instrument's name.
 
 - Use Chrome, Edge or Firefox. Safari has no Web MIDI.
 - The page must come from `localhost` or `https`; opening `index.html` as a file
