@@ -9,7 +9,7 @@ Click on the screenshot for a live demo of the player. Then load a piano in the 
 
 <a href="https://mhulden.github.io/1MBGrandPiano"><img src="images/pmod-player-screenshot.png" alt="The browser player: an 88-key keyboard with sound controls" width="50%"></a>
 
-The current smallest piano model file (headroom-close.pmod) is well under 1 MB (789,848). The player is 98K in Wasm.
+The current smallest piano model file (headroom-close.pmod) is well under 1 MB (789,848). The player is 99K in Wasm.
 
 
 ## Main approach
@@ -75,7 +75,7 @@ with the notes you play.
 ### How good is it?
 
 To our ears, very nice, though this has not been a formal listening test. It is not a perfect copy:
-release and pedal noises and the soft and sostenuto pedals are missing, for example.
+release and pedal noises ~~and the soft and sostenuto pedals~~ are missing, for example.
 
 
 ## Brief cookbook
