@@ -4,25 +4,33 @@
 // the order of pm_param in pianomodel.h
 const PARAMS = ["gain", "noise", "attack", "damper", "velCurve", "resonance", "resonanceLevel"];
 
+const PAGE = 65536;            // of WebAssembly memory
+const CHUNK = 256 * 1024;      // copied per step of `restore`, well under a millisecond
+
+// a fresh instance of the engine; `decodedAttack` hands it samples while a model loads
+function instantiate(wasm, decodedAttack) {
+  const module = new WebAssembly.Module(wasm);
+  const imports = { env: { decoded_attack: decodedAttack }, wasi_snapshot_preview1: {} };
+  // the C library drags in a few file functions that are never reached
+  for (const i of WebAssembly.Module.imports(module))
+    if (i.module === "wasi_snapshot_preview1") imports[i.module][i.name] = () => 8;
+  const c = new WebAssembly.Instance(module, imports).exports;
+  c._initialize?.();
+  return c;
+}
+
 export class WasmEngine {
   // `wasm`: bytes of pianomodel.wasm; `buffer`: the .pmod file;
   // `decoded[i]`: Opus output of sample i (interleaved stereo, 48 kHz)
   constructor(wasm, buffer, decoded, rate, maxVoices = 64) {
-    const module = new WebAssembly.Module(wasm);
-    const imports = { env: {}, wasi_snapshot_preview1: {} };
-    // the C library drags in a few file functions that are never reached
-    for (const i of WebAssembly.Module.imports(module))
-      if (i.module === "wasi_snapshot_preview1") imports[i.module][i.name] = () => 8;
     let next = 0;
-    imports.env.decoded_attack = (ptr, frames) => {
+    this.c = instantiate(wasm, (ptr, frames) => {
       const pcm = decoded[next++];
       if (!pcm) return -1;
       const n = Math.min(frames, pcm.length / 2);
       new Float32Array(this.c.memory.buffer, ptr, 2 * n).set(pcm.subarray(0, 2 * n));
       return n;
-    };
-    this.c = new WebAssembly.Instance(module, imports).exports;
-    this.c._initialize?.();
+    });
 
     const data = this.alloc(buffer.byteLength), err = this.alloc(200);
     new Uint8Array(this.c.memory.buffer).set(new Uint8Array(buffer), data);
@@ -38,6 +46,28 @@ export class WasmEngine {
     this.size = 4096;
     this.left = this.alloc(4 * this.size);
     this.right = this.alloc(4 * this.size);
+  }
+
+  // all there is to an engine is its memory and where things are in it, so one
+  // built on another thread can be moved here
+  snapshot() {
+    const { engine, left, right, size } = this;
+    return { memory: this.c.memory.buffer.slice(0), engine, left, right, size };
+  }
+
+  // a generator, so that the caller can spread the copying over many calls
+  static *restore(wasm, { memory, ...fields }) {
+    const e = Object.create(WasmEngine.prototype);
+    e.c = instantiate(wasm, () => -1);
+    yield;
+    const more = memory.byteLength - e.c.memory.buffer.byteLength;
+    if (more > 0) e.c.memory.grow(more / PAGE);
+    const from = new Uint8Array(memory), to = new Uint8Array(e.c.memory.buffer);
+    for (let at = 0; at < from.length; at += CHUNK) {
+      yield;
+      to.set(from.subarray(at, at + CHUNK), at);
+    }
+    return Object.assign(e, fields);
   }
 
   alloc(bytes) {

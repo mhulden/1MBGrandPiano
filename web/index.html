@@ -100,7 +100,7 @@
 </div>
 <div id="song-title" class="hint"></div>
 <div class="row">
-  <label>Keys later <input type="range" id="sync" min="-200" max="500" step="10"></label>
+  <label>Keys later <input type="range" id="sync" min="-200" max="1500" step="10"></label>
   <span id="sync-value"></span>
   <span class="hint">if the keys shown run ahead of the sound or behind it</span>
 </div>
@@ -110,6 +110,7 @@
   <div>audio thread load <span id="load">–</span></div>
   <div>peak <span id="peak">–</span></div>
   <div>output delay <span id="delay">–</span></div>
+  <div>audio <span id="state">off</span></div>
 </div>
 
 <script type="module" src="player.js"></script>

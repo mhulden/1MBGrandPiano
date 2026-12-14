@@ -1,6 +1,6 @@
 // Runs an engine on the audio thread: the C engine as WebAssembly, or the
 // JavaScript port.
-import { parsePmod, buildModel, Engine } from "./pmod.js";
+import { Engine } from "./pmod.js";
 import { WasmEngine } from "./wasm.js";
 import { Sequencer } from "./sequencer.js";
 
@@ -8,6 +8,7 @@ class PianoProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.engine = null;
+    this.loading = null;    // the next engine on its way in
     this.blocks = 0;
     this.busy = 0;      // ms spent rendering since the last report
     this.params = {};
@@ -19,21 +20,9 @@ class PianoProcessor extends AudioWorkletProcessor {
   receive(msg) {
     this.song.frame = currentFrame;
     if (msg.type === "load") {
-      this.engine = null;     // let go of the old one before building the next
-      try {
-        const engine = msg.wasm
-          ? new WasmEngine(msg.wasm, msg.buffer, msg.decoded, sampleRate, msg.maxVoices)
-          : new Engine(buildModel(msg.buffer, msg.decoded, sampleRate), msg.maxVoices);
-        for (const [name, value] of Object.entries(this.params)) engine.setParam(name, value);
-        this.engine = engine;
-        this.song.restore(engine);
-        const model = parsePmod(msg.buffer);
-        const keys = model.regions.flatMap((g) => Array.from({ length: g.hikey - g.lokey + 1 }, (_, i) => g.lokey + i));
-        this.port.postMessage({ type: "loaded", keys, layers: model.nLayers, samples: model.samples.length,
-          engine: msg.wasm ? "C engine (WebAssembly)" : "JavaScript port" });
-      } catch (e) {
-        this.port.postMessage({ type: "error", message: e.message });
-      }
+      // the piano arrives built (builder.js); what is left is moved in piece by piece
+      this.engine = null;     // let go of the old one first
+      this.loading = this.adopt(msg);
     } else if (msg.type === "param") {
       this.params[msg.name] = msg.value;
       this.engine?.setParam(msg.name, msg.value);
@@ -51,6 +40,21 @@ class PianoProcessor extends AudioWorkletProcessor {
     }
   }
 
+  *adopt(msg) {
+    try {
+      const engine = msg.state
+        ? yield* WasmEngine.restore(msg.wasm, msg.state)
+        : new Engine(msg.model, msg.maxVoices);
+      for (const [name, value] of Object.entries(this.params)) engine.setParam(name, value);
+      this.engine = engine;
+      this.song.restore(engine);
+      this.port.postMessage({ type: "loaded", keys: msg.keys, layers: msg.layers, samples: msg.samples,
+        engine: msg.state ? "C engine (WebAssembly)" : "JavaScript port" });
+    } catch (e) {
+      this.port.postMessage({ type: "error", message: e.message });
+    }
+  }
+
   // where the recording is, and what it has just played (for the keyboard shown)
   report() {
     this.port.postMessage({ type: "song", playing: this.song.playing, seconds: this.song.seconds,
@@ -60,6 +64,7 @@ class PianoProcessor extends AudioWorkletProcessor {
 
   process(_inputs, outputs) {
     const [left, right] = outputs[0];
+    if (this.loading?.next().done) this.loading = null;
     if (!this.engine || !right) return true;
     const t0 = Date.now();      // coarse, but right on average
     const playing = this.song.playing;

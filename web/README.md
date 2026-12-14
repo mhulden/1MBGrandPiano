@@ -62,12 +62,14 @@ can be with Bluetooth, the "Keys later" slider corrects it.
 |---|---|
 | `pm_web.c`, `wasm.js` | what the WebAssembly build of `../engine` needs, and its JavaScript wrapper |
 | `pmod.js` | the port of `engine/pm_model.c`, `pm_engine.c`, `pm_resonance.c` |
+| `builder.js` | builds the piano in a worker: the audio thread must not stall |
 | `worklet.js` | runs an engine on the audio thread |
 | `midifile.js`, `sequencer.js` | reads a MIDI file; plays it on the audio thread, sample-accurately |
 | `decode.js` | decodes the Opus attacks with the browser's decoder (libopus is not compiled in) |
 | `player.js`, `index.html` | MIDI, keyboards and controls |
 | `reverb.js` | optional room reverb, a feature of this page and not of the engine; off by default |
 | `serve.py` | HTTP or HTTPS server |
+| `latency.html` | test page for delayed sound on a particular browser |
 
 After changing the C engine, run `make web` to rebuild. `pmod.js` is a second
 implementation, so **a change to the engine or the file format has to be made

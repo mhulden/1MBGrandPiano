@@ -7,7 +7,8 @@ const AFTER_S = 4;              // let the last notes ring before stopping
 export class Sequencer {
   constructor(rate) {
     this.rate = rate;
-    this.events = [];
+    this.events = new Float64Array(0);      // seconds, status, a, b of each in turn
+    this.count = 0;
     this.length = 0;
     this.playing = false;
     this.clock = 0;             // position in samples
@@ -21,7 +22,8 @@ export class Sequencer {
   load(engine, events) {
     this.stop(engine);
     this.events = events;
-    this.length = events.length ? events[events.length - 1][0] + AFTER_S : 0;
+    this.count = events.length / 4;
+    this.length = this.count ? events[events.length - 4] + AFTER_S : 0;
   }
 
   // the dampers as they stand at the current position (notes already held are not replayed)
@@ -29,7 +31,7 @@ export class Sequencer {
     if (!engine || !this.playing) return;
     const value = new Map();
     for (let i = 0; i < this.next; i++) {
-      const [, status, a, b] = this.events[i];
+      const [status, a, b] = this.data(i);
       if (status >> 4 === 11 && PEDALS.includes(a)) value.set(a, b);
     }
     if (value.has(64)) this.send(engine, [0xb0, 64, value.get(64)]);
@@ -48,7 +50,7 @@ export class Sequencer {
   }
 
   play(engine) {
-    if (this.playing || !this.events.length) return;
+    if (this.playing || !this.count) return;
     if (this.seconds >= this.length) this.seek(engine, 0);
     this.playing = true;
     this.restore(engine);
@@ -68,7 +70,7 @@ export class Sequencer {
   seek(engine, seconds) {
     this.release(engine);
     this.clock = Math.round(Math.max(0, Math.min(seconds, this.length)) * this.rate);
-    let lo = 0, hi = this.events.length;
+    let lo = 0, hi = this.count;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
       if (this.due(mid) < this.clock) lo = mid + 1;
@@ -78,7 +80,8 @@ export class Sequencer {
     this.restore(engine);
   }
 
-  due(i) { return Math.round(this.events[i][0] * this.rate); }
+  due(i) { return Math.round(this.events[4 * i] * this.rate); }
+  data(i) { return this.events.subarray(4 * i + 1, 4 * i + 4); }
 
   take() {
     const sent = this.sent;
@@ -91,9 +94,9 @@ export class Sequencer {
       let n = left.length - done;
       this.frame = frame + done;
       if (this.playing) {
-        while (this.next < this.events.length && this.due(this.next) <= this.clock)
-          this.send(engine, this.events[this.next++].slice(1));
-        if (this.next < this.events.length) n = Math.min(n, this.due(this.next) - this.clock);
+        while (this.next < this.count && this.due(this.next) <= this.clock)
+          this.send(engine, this.data(this.next++));
+        if (this.next < this.count) n = Math.min(n, this.due(this.next) - this.clock);
       }
       engine.render(left.subarray(done, done + n), right.subarray(done, done + n));
       done += n;

@@ -15,11 +15,16 @@ let loaded = null;      // the model in use, kept for switching engines
 let reverb = null, meter = null, meterData = null;
 
 // ---- engine ---------------------------------------------------------------
-const post = (msg) => node && node.port.postMessage(msg);
+const post = (msg, transfer) => node && node.port.postMessage(msg, transfer);
 
 async function startAudio() {
   if (context) return;
   context = new AudioContext({ latencyHint: "interactive" });
+  // iPadOS can suspend or interrupt the audio; show it, and take any touch to resume
+  const showState = () => { if ($("state")) $("state").textContent = context.state; };
+  context.onstatechange = showState;
+  showState();
+  window.addEventListener("pointerdown", () => { if (context.state !== "running") context.resume(); });
   await context.audioWorklet.addModule("worklet.js");
   node = new AudioWorkletNode(context, "pmod-piano", { numberOfInputs: 0, outputChannelCount: [2] });
   // the engine and the reverb meet in `output`, where the peak is measured
@@ -44,7 +49,7 @@ async function startAudio() {
     } else if (data.type === "status") {
       $("voices").textContent = data.voices;
       const apart = Math.abs(gap) > 0.05 ? ` (clocks ${Math.round(1000 * gap)} ms apart)` : "";
-      $("delay").textContent = `${Math.round(1000 * latency())} ms${apart}`;
+      if ($("delay")) $("delay").textContent = `${Math.round(1000 * latency())} ms${apart}`;
       $("load").textContent = `${Math.round(100 * data.load)} %`;
       meter.getFloatTimeDomainData(meterData);
       const peak = meterData.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
@@ -64,7 +69,19 @@ async function build() {
     wasm = await response.arrayBuffer();
   }
   say("Building the model…");
-  post({ type: "load", ...loaded, wasm, maxVoices: 64 });
+  const request = { ...loaded, wasm, rate: context.sampleRate, maxVoices: 64 };
+  const built = await inWorker(request);
+  post({ type: "load", ...built, wasm, maxVoices: request.maxVoices }, built.state ? [built.state.memory] : []);
+}
+
+// off the audio thread, which must not stall (builder.js)
+function inWorker(request) {
+  const worker = new Worker("builder.js", { type: "module" });
+  return new Promise((resolve, reject) => {
+    worker.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(data));
+    worker.onerror = (e) => reject(new Error(e.message || "the model builder did not start"));
+    worker.postMessage(request);
+  }).finally(() => worker.terminate());
 }
 
 async function load(getBuffer, name) {
@@ -415,7 +432,10 @@ async function playSong(getBuffer, title) {
     await ready();
     starts = startsAfterPauses(events);
     songLength = 0;                     // draw the marks again
-    post({ type: "song", events, play: true });
+    // packed, so that the audio thread need not unpack thousands of arrays
+    const packed = new Float64Array(4 * events.length);
+    events.forEach((event, i) => packed.set(event, 4 * i));
+    post({ type: "song", events: packed, play: true }, [packed.buffer]);
     $("song-title").textContent = title;
     for (const id of ["play", "stop", "seek", "previous", "next"]) $(id).disabled = false;
   } catch (e) {
