@@ -43,7 +43,8 @@ async function startAudio() {
       say(data.message, true);
     } else if (data.type === "status") {
       $("voices").textContent = data.voices;
-      $("delay").textContent = `${Math.round(1000 * latency())} ms`;
+      const apart = Math.abs(gap) > 0.05 ? ` (clocks ${Math.round(1000 * gap)} ms apart)` : "";
+      $("delay").textContent = `${Math.round(1000 * latency())} ms${apart}`;
       $("load").textContent = `${Math.round(100 * data.load)} %`;
       meter.getFloatTimeDomainData(meterData);
       const peak = meterData.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
@@ -336,6 +337,7 @@ const clockText = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).pad
 const transport = (action, seconds) => post({ type: "transport", action, seconds });
 
 function songReport(data) {
+  follow(data.frame);
   playing = data.playing;
   if (data.length !== songLength) showMarks(data.length);
   songLength = data.length;
@@ -357,6 +359,18 @@ function songReport(data) {
 // recording plays is drawn when it can be heard.
 let waiting = [], drawing = 0;
 
+// The audio thread's frames are placed on the page's clock by when its reports
+// arrive, the quickest of the last few seconds. context.currentTime would do
+// that in one step, but the frames need not agree with it in every browser.
+let arrivals = [], gap = 0;     // [when, when - frame time], ms; frames - currentTime, s
+
+function follow(frame) {
+  const now = performance.now(), seconds = frame / context.sampleRate;
+  arrivals = arrivals.filter(([when]) => now - when < 3000);
+  arrivals.push([now, now - 1000 * seconds]);
+  gap = seconds - context.currentTime;
+}
+
 // seconds from rendering to hearing, as far as the browser tells
 function latency() {
   if (context.outputLatency > 0) return context.outputLatency + (context.baseLatency || 0);
@@ -365,8 +379,9 @@ function latency() {
 }
 
 function drawDue() {
-  const late = latency() + Number($("sync").value) / 1000;
-  const heard = (context.currentTime - late) * context.sampleRate;
+  const late = 1000 * latency() + Number($("sync").value);
+  const offset = Math.min(...arrivals.map((a) => a[1]));
+  const heard = (performance.now() - late - offset) / 1000 * context.sampleRate;
   let n = 0;
   for (; n < waiting.length && waiting[n][3] <= heard; n++) {
     const [status, a, b] = waiting[n], type = status >> 4;

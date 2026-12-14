@@ -54,7 +54,7 @@ class PianoProcessor extends AudioWorkletProcessor {
   // where the recording is, and what it has just played (for the keyboard shown)
   report() {
     this.port.postMessage({ type: "song", playing: this.song.playing, seconds: this.song.seconds,
-      length: this.song.length, events: this.song.take() });
+      length: this.song.length, events: this.song.take(), frame: this.song.frame });
     this.sinceSong = 0;
   }
 
