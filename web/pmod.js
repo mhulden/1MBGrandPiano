@@ -558,6 +558,10 @@ function noiseDb(m, s, t, ch, band) {
   return a + x * (s.noiseDb[at + 2 * m.nBands] - a);
 }
 
+// the left pedal: struck this many velocity steps softer, partials above this many
+// times the fundamental this much weaker (pm_engine.c)
+const SOFT_VELOCITY = 3, SOFT_CUT_DB = 3, SOFT_ABOVE = 2.5;
+
 export class Engine {
   constructor(model, maxVoices = 64) {
     this.m = model;
@@ -579,6 +583,7 @@ export class Engine {
       z2: [new Float64Array(2), new Float64Array(2)],
     }));
     this.held = new Uint8Array(KEYS);
+    this.softAmount = 0;
     this.sostenutoDown = false;
     this.latched = new Uint8Array(KEYS);         // keys the middle pedal holds
     this.clock = 0;                                         // samples rendered
@@ -630,6 +635,7 @@ export class Engine {
     if (key < 0 || key >= KEYS) return;
     if (velocity <= 0) { this.noteOff(key); return; }
     if (velocity > 127) velocity = 127;
+    velocity = Math.max(1, velocity - SOFT_VELOCITY * this.softAmount);
 
     const have = [], centre = [], layer = [];
     for (let l = 0; l < m.nLayers; l++)
@@ -675,6 +681,14 @@ export class Engine {
       }
     }
     v.attackGain = before > 0 ? Math.sqrt(after / before) : 1;
+    if (this.softAmount > 0) {
+      const cut = Math.pow(10, -SOFT_CUT_DB * this.softAmount / 20);
+      const above = SOFT_ABOVE * 440 * Math.pow(2, (key - 69) / 12) * 2 * PI / m.rate;
+      for (let k = 0; k < p.padded; k++)
+        if (Math.atan2(p.ci[k], p.cr[k]) > above) {
+          v.aLre[k] *= cut; v.aLim[k] *= cut; v.aRre[k] *= cut; v.aRim[k] *= cut;
+        }
+    }
     // renderModes plays the fade-in, and the voice until the next frame
     v.spectral = Math.ceil((this.clock + Math.floor(RAMP_S * m.rate)) / HOP) * HOP;
     v.frameLevel = 0;
@@ -728,6 +742,8 @@ export class Engine {
 
   sustain(amount) { this.pedal = clamp(amount, 0, 1); }
 
+  soft(amount) { this.softAmount = clamp(amount, 0, 1); }
+
   sostenuto(down) {                              // holds the dampers of the keys held now
     if (!!down === this.sostenutoDown) return;
     this.sostenutoDown = !!down;
@@ -738,6 +754,7 @@ export class Engine {
   allNotesOff() {
     this.pedal = 0;
     this.held.fill(0);
+    this.softAmount = 0;
     this.sostenuto(false);
     for (const v of this.voices) v.keyDown = false;
   }
@@ -745,6 +762,7 @@ export class Engine {
   reset() {
     this.pedal = 0;
     this.held.fill(0);
+    this.softAmount = 0;
     this.sostenuto(false);
     for (const v of this.voices) v.active = false;
     this.clearResonance();
@@ -1149,6 +1167,7 @@ export class Engine {
     else if (type === 11) {
       if (a === 64) this.sustain(b / 127);
       else if (a === 66) this.sostenuto(b >= 64);
+      else if (a === 67) this.soft(b / 127);
       else if (a === 123) this.allNotesOff();
       else if (a === 120) this.reset();
     }

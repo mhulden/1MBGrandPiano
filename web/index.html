@@ -18,8 +18,8 @@
   #keyboard .black { height: 62%; background: #222; z-index: 1; }
   #keyboard .missing { opacity: 0.35; }
   #keyboard .down { background: var(--accent); }
-  #pedal, #sostenuto { padding: 0 10px; border: 1px solid #888; border-radius: 4px; }
-  #pedal.down, #sostenuto.down { background: var(--accent); color: #fff; }
+  #pedal, #sostenuto, #soft { padding: 0 10px; border: 1px solid #888; border-radius: 4px; }
+  #pedal.down, #sostenuto.down, #soft.down { background: var(--accent); color: #fff; }
   .hint { opacity: 0.7; }
   #piece { width: 100%; }
   #seekbar { flex: 1; min-width: 200px; position: relative; display: flex; }
@@ -49,6 +49,7 @@
   <button id="panic">Silence (Esc)</button>
   <span id="pedal">pedal</span>
   <span id="sostenuto">sostenuto</span>
+  <span id="soft">soft</span>
   <span id="last" class="hint"></span>
 </div>
 
@@ -57,7 +58,7 @@
   <label>Mouse and computer-key velocity <input type="range" id="velocity" min="1" max="127" value="80"></label>
   <span id="velocity-value">80</span>
 </div>
-<div class="hint">Computer keys A W S E D … play, Z / X shift the octave, space is the pedal, shift is sostenuto.</div>
+<div class="hint">Computer keys A W S E D … play, Z / X shift the octave, space is the pedal, shift is sostenuto, C is the soft pedal.</div>
 
 <div class="params">
   <label for="reverb">Reverb (page only)</label><input type="range" id="reverb" min="0" max="1" step="0.02" value="0"><span id="reverb-value">dry</span>

@@ -84,6 +84,7 @@ export class WasmEngine {
   noteOn(key, velocity) { this.c.pm_engine_note_on(this.engine, key, velocity); }
   noteOff(key) { this.c.pm_engine_note_off(this.engine, key); }
   sustain(amount) { this.c.pm_engine_sustain(this.engine, amount); }
+  soft(amount) { this.c.pm_engine_soft(this.engine, amount); }
   sostenuto(down) { this.c.pm_engine_sostenuto(this.engine, down ? 1 : 0); }
   allNotesOff() { this.c.pm_engine_all_notes_off(this.engine); }
   reset() { this.c.pm_engine_reset(this.engine); }
@@ -112,6 +113,7 @@ export class WasmEngine {
     else if (type === 11) {
       if (a === 64) this.sustain(b / 127);
       else if (a === 66) this.sostenuto(b >= 64);
+      else if (a === 67) this.soft(b / 127);
       else if (a === 123) this.allNotesOff();
       else if (a === 120) this.reset();
     }

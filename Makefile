@@ -36,7 +36,7 @@ web: web/splendid.pmod web/pianomodel.wasm
 # the C engine for the browser: needs clang, lld, wasi-libc, libclang-rt-18-dev-wasm32
 WASM_CC     ?= clang
 WASM_EXPORT := malloc free pm_model_load pm_model_free pm_engine_create pm_engine_free \
-  pm_engine_note_on pm_engine_note_off pm_engine_sustain pm_engine_sostenuto pm_engine_all_notes_off pm_engine_reset \
+  pm_engine_note_on pm_engine_note_off pm_engine_sustain pm_engine_sostenuto pm_engine_soft pm_engine_all_notes_off pm_engine_reset \
   pm_engine_render pm_engine_active_voices pm_engine_is_silent pm_engine_set_param
 WASM_SRC    := $(ENGINE:.o=.c) web/pm_web.c
 

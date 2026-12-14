@@ -81,11 +81,15 @@ the direct sound.
 - **Sostenuto** (`pm_engine_sostenuto`, CC 66): the keys held when it goes down keep their dampers
   up, and their strings open, until it is let go. It catches held keys only, not keys whose dampers
   are up because of the damper pedal.
+- **Soft pedal** (`pm_engine_soft`, CC 67, continuous): a note struck with it down is played as if
+  3 velocity steps softer, with its partials from about the third up 3 dB weaker. Set from MAESTRO
+  recordings, where the pedal takes 1.2 dB off the level and 3.4 dB off the brightness and leaves
+  the decay alone (`analysis/uc_*.py`).
 - **Soft playing** below velocity 54 closes a low-pass filter gradually (the SFZ switches it at 40).
 - **Voices:** a re-struck key fades its old voice over 0.5 s; beyond the limit the quietest is faded.
 - **Output** is not limited. The default gain of 0.35 leaves headroom, but dense playing can exceed 1.
 
-Not modelled: release and pedal noises, the soft pedal, and
+Not modelled: release and pedal noises, and
 dampers acting faster on high partials than on low ones.
 
 ## Cost, one core of an NVIDIA GB10 (ARM)

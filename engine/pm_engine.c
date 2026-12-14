@@ -41,6 +41,7 @@ struct pm_engine {
     const pm_model *m;
     int max_voices, n_voices;
     float pedal;
+    float soft;                     /* the left pedal, 0 up to 1 down */
     float param[PM_PARAM_COUNT];
     voice *v;
     pm_resonance res;
@@ -148,12 +149,21 @@ static voice *allocate(pm_engine *e)
     return fading ? fading : quietest;
 }
 
+/* The left pedal (una corda) makes a note a little softer and duller: it is struck as if this
+ * much slower, and its partials from about the third up are turned down. Measured on MAESTRO
+ * (analysis/uc_*.py): -1.2 dB in level, -3.4 dB in brightness, no change of decay. */
+#define SOFT_VELOCITY 3.0f          /* MIDI velocity steps */
+#define SOFT_CUT_DB   3.0f
+#define SOFT_ABOVE    2.5f          /* times the fundamental */
+
 void pm_engine_note_on(pm_engine *e, int key, int velocity)
 {
     const pm_model *m = e->m;
     if (key < 0 || key >= PM_KEYS) return;
     if (velocity <= 0) { pm_engine_note_off(e, key); return; }
     if (velocity > 127) velocity = 127;
+    float vel = velocity - SOFT_VELOCITY * e->soft;
+    if (vel < 1) vel = 1;
 
     const pm_program *have[PM_MAX_LAYERS];
     float centre[PM_MAX_LAYERS];
@@ -167,10 +177,10 @@ void pm_engine_note_on(pm_engine *e, int key, int velocity)
 
     /* the two layers around this velocity, and where we are between them */
     int i = 0;
-    while (i + 2 < n && velocity > centre[i + 1]) i++;
+    while (i + 2 < n && vel > centre[i + 1]) i++;
     const pm_program *lo = have[i], *hi = n > 1 ? have[i + 1] : have[i];
     float t = 0;
-    if (n > 1) t = (velocity - centre[i]) / (centre[i + 1] - centre[i]);
+    if (n > 1) t = (vel - centre[i]) / (centre[i + 1] - centre[i]);
     t = t < 0 ? 0 : t > 1 ? 1 : t;
     int upper = t >= 0.5f;
     const pm_program *p = upper ? hi : lo;
@@ -189,7 +199,7 @@ void pm_engine_note_on(pm_engine *e, int key, int velocity)
     v->near_prog = p; v->lo = lo; v->hi = hi; v->t = t;
     v->age = 0;
     v->n_modes = p->padded;
-    v->gain = powf(velocity / 127.0f, e->param[PM_PARAM_VEL_CURVE]);
+    v->gain = powf(vel / 127.0f, e->param[PM_PARAM_VEL_CURVE]);
     if (m->recorded_dynamics)       /* the takes already follow (velocity/127)^2 */
         v->gain /= powf(powf(lo->velocity, 1 - t) * powf(hi->velocity, t) / 127.0f, 2);
     v->env = 1; v->kill_rate = 0; v->level = v->gain;
@@ -209,14 +219,22 @@ void pm_engine_note_on(pm_engine *e, int key, int velocity)
         }
     }
     v->attack_gain = before > 0 ? sqrtf(after / before) : 1;
+    if (e->soft > 0) {
+        float cut = powf(10.0f, -SOFT_CUT_DB * e->soft / 20.0f);
+        float above = (float)(SOFT_ABOVE * 440.0 * pow(2.0, (key - 69) / 12.0) * 2 * PI / m->rate);
+        for (int k = 0; k < p->padded; k++)
+            if (atan2f(p->ci[k], p->cr[k]) > above) {
+                v->aL_re[k] *= cut; v->aL_im[k] *= cut; v->aR_re[k] *= cut; v->aR_im[k] *= cut;
+            }
+    }
     int64_t faded = e->clock + (int64_t)(RAMP_S * m->rate);       /* render_modes plays the fade-in */
     v->spectral = (faded + PM_HOP - 1) / PM_HOP * PM_HOP;           /* ... and until the next frame */
     v->frame_level = 0;
 
     /* the SFZ low-passes its softest layer; open the filter gradually instead of switching */
-    v->lowpass = !m->recorded_dynamics && velocity < m->centre[0];
+    v->lowpass = !m->recorded_dynamics && vel < m->centre[0];
     if (v->lowpass) {
-        float x = (velocity - 30) / (m->centre[0] - 30);
+        float x = (vel - 30) / (m->centre[0] - 30);
         x = x < 0 ? 0 : x > 1 ? 1 : x;
         double fc = fmin(1000.0 * pow(16.0, x), 0.45 * m->rate);
         double w0 = 2 * PI * fc / m->rate, alpha = sin(w0) / sqrt(2.0), a0 = 1 + alpha;
@@ -269,6 +287,11 @@ void pm_engine_sustain(pm_engine *e, float amount)
     e->pedal = amount < 0 ? 0 : amount > 1 ? 1 : amount;
 }
 
+void pm_engine_soft(pm_engine *e, float amount)
+{
+    e->soft = amount < 0 ? 0 : amount > 1 ? 1 : amount;
+}
+
 void pm_engine_sostenuto(pm_engine *e, int down)
 {
     if (!down == !e->sostenuto) return;        /* continuous pedals send many values */
@@ -279,7 +302,7 @@ void pm_engine_sostenuto(pm_engine *e, int down)
 
 void pm_engine_all_notes_off(pm_engine *e)
 {
-    e->pedal = 0;
+    e->pedal = e->soft = 0;
     memset(e->held, 0, sizeof e->held);
     pm_engine_sostenuto(e, 0);
     for (int i = 0; i < e->n_voices; i++) e->v[i].key_down = 0;
@@ -287,7 +310,7 @@ void pm_engine_all_notes_off(pm_engine *e)
 
 void pm_engine_reset(pm_engine *e)
 {
-    e->pedal = 0;
+    e->pedal = e->soft = 0;
     memset(e->held, 0, sizeof e->held);
     pm_engine_sostenuto(e, 0);
     for (int i = 0; i < e->n_voices; i++) e->v[i].active = 0;

@@ -1,7 +1,7 @@
 // Plays a list of MIDI events into an engine, each on its own sample. It lives on
 // the audio thread, so the timing does not depend on the page.
 
-const PEDALS = [64, 66];
+const PEDALS = [64, 66, 67];
 const AFTER_S = 4;              // let the last notes ring before stopping
 
 export class Sequencer {
@@ -34,7 +34,8 @@ export class Sequencer {
       const [status, a, b] = this.data(i);
       if (status >> 4 === 11 && PEDALS.includes(a)) value.set(a, b);
     }
-    if (value.has(64)) this.send(engine, [0xb0, 64, value.get(64)]);
+    for (const cc of [64, 67])
+      if (value.has(cc)) this.send(engine, [0xb0, cc, value.get(cc)]);
   }
 
   // `at` is the output frame the event sounds on, for the keyboard shown

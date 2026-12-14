@@ -35,7 +35,7 @@ keep that credit and the instrument's name.
   accept the warning about the self-signed certificate. It listens on all
   addresses; `--bind` and `--port` change that. The certificate is kept in
   `~/.cache/pmod-player`; delete it there if the machine's address changes.
-- Notes, sustain pedal (CC 64, half pedal too), sostenuto (CC 66) and all notes / sound off
+- Notes, sustain pedal (CC 64, half pedal too), sostenuto (CC 66), soft pedal (CC 67) and all notes / sound off
   (CC 123, 120) are understood, on every channel.
 
 ## Recordings
@@ -47,8 +47,7 @@ competition performances, once they have been unpacked next to the page:
     python3 ../tools/make_maestro.py ../maestro-v2.0.0-midi.zip    # -> maestro/
 
 MAESTRO is [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/):
-non-commercial, with credit, shared alike. The soft pedal (CC 67) in those files
-is not modelled yet. After seeking, notes already being held are not replayed. MAESTRO does not say where
+non-commercial, with credit, shared alike. After seeking, notes already being held are not replayed. MAESTRO does not say where
 the movements or pieces of a set begin, so the page marks the places where playing resumes after
 two seconds with no key held; some of those are only pauses, and some breaks have none.
 
