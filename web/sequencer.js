@@ -1,0 +1,103 @@
+// Plays a list of MIDI events into an engine, each on its own sample. It lives on
+// the audio thread, so the timing does not depend on the page.
+
+const PEDALS = [64, 66];
+const AFTER_S = 4;              // let the last notes ring before stopping
+
+export class Sequencer {
+  constructor(rate) {
+    this.rate = rate;
+    this.events = [];
+    this.length = 0;
+    this.playing = false;
+    this.clock = 0;             // position in samples
+    this.next = 0;              // first event not yet sent
+    this.sent = [];             // events sent since `take`
+  }
+
+  get seconds() { return this.clock / this.rate; }
+
+  load(engine, events) {
+    this.stop(engine);
+    this.events = events;
+    this.length = events.length ? events[events.length - 1][0] + AFTER_S : 0;
+  }
+
+  // the dampers as they stand at the current position (notes already held are not replayed)
+  restore(engine) {
+    if (!engine || !this.playing) return;
+    const value = new Map();
+    for (let i = 0; i < this.next; i++) {
+      const [, status, a, b] = this.events[i];
+      if (status >> 4 === 11 && PEDALS.includes(a)) value.set(a, b);
+    }
+    if (value.has(64)) this.send(engine, [0xb0, 64, value.get(64)]);
+  }
+
+  send(engine, data) {
+    engine.midi(data);
+    this.sent.push(data);
+  }
+
+  // let go of everything the recording is holding
+  release(engine) {
+    engine?.allNotesOff();
+    this.sent.push([0xb0, 123, 0]);
+  }
+
+  play(engine) {
+    if (this.playing || !this.events.length) return;
+    if (this.seconds >= this.length) this.seek(engine, 0);
+    this.playing = true;
+    this.restore(engine);
+  }
+
+  pause(engine) {
+    if (!this.playing) return;
+    this.playing = false;
+    this.release(engine);
+  }
+
+  stop(engine) {
+    this.pause(engine);
+    this.clock = this.next = 0;
+  }
+
+  seek(engine, seconds) {
+    this.release(engine);
+    this.clock = Math.round(Math.max(0, Math.min(seconds, this.length)) * this.rate);
+    let lo = 0, hi = this.events.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.due(mid) < this.clock) lo = mid + 1;
+      else hi = mid;
+    }
+    this.next = lo;
+    this.restore(engine);
+  }
+
+  due(i) { return Math.round(this.events[i][0] * this.rate); }
+
+  take() {
+    const sent = this.sent;
+    this.sent = [];
+    return sent;
+  }
+
+  render(engine, left, right) {
+    for (let done = 0; done < left.length; ) {
+      let n = left.length - done;
+      if (this.playing) {
+        while (this.next < this.events.length && this.due(this.next) <= this.clock)
+          this.send(engine, this.events[this.next++].slice(1));
+        if (this.next < this.events.length) n = Math.min(n, this.due(this.next) - this.clock);
+      }
+      engine.render(left.subarray(done, done + n), right.subarray(done, done + n));
+      done += n;
+      if (this.playing) {
+        this.clock += n;
+        if (this.seconds >= this.length) this.pause(engine);
+      }
+    }
+  }
+}

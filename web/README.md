@@ -38,6 +38,20 @@ keep that credit and the instrument's name.
 - Notes, sustain pedal (CC 64, half pedal too), sostenuto (CC 66) and all notes / sound off
   (CC 123, 120) are understood, on every channel.
 
+## Recordings
+
+The page plays MIDI files through whichever piano is loaded: any file from the
+disk, or the [MAESTRO](https://magenta.tensorflow.org/datasets/maestro)
+competition performances, once they have been unpacked next to the page:
+
+    python3 ../tools/make_maestro.py ../maestro-v2.0.0-midi.zip    # -> maestro/
+
+MAESTRO is [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/):
+non-commercial, with credit, shared alike. The soft pedal (CC 67) in those files
+is not modelled yet. After seeking, notes already being held are not replayed. MAESTRO does not say where
+the movements or pieces of a set begin, so the page marks the places where playing resumes after
+two seconds with no key held; some of those are only pauses, and some breaks have none.
+
 ## How it is put together
 
 | File | What it does |
@@ -45,6 +59,7 @@ keep that credit and the instrument's name.
 | `pm_web.c`, `wasm.js` | what the WebAssembly build of `../engine` needs, and its JavaScript wrapper |
 | `pmod.js` | the port of `engine/pm_model.c`, `pm_engine.c`, `pm_resonance.c` |
 | `worklet.js` | runs an engine on the audio thread |
+| `midifile.js`, `sequencer.js` | reads a MIDI file; plays it on the audio thread, sample-accurately |
 | `decode.js` | decodes the Opus attacks with the browser's decoder (libopus is not compiled in) |
 | `player.js`, `index.html` | MIDI, keyboards and controls |
 | `reverb.js` | optional room reverb, a feature of this page and not of the engine; off by default |

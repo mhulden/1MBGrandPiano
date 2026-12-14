@@ -2,6 +2,7 @@
 import { parsePmod, DEFAULTS } from "./pmod.js";
 import { decodeAttacks } from "./decode.js";
 import { createReverb } from "./reverb.js";
+import { parseMidi, startsAfterPauses } from "./midifile.js";
 
 const $ = (id) => document.getElementById(id);
 const say = (text, isError = false) => {
@@ -31,7 +32,9 @@ async function startAudio() {
   reverb = createReverb(context, node, output);
   setReverb();
   node.port.onmessage = ({ data }) => {
-    if (data.type === "loaded") {
+    if (data.type === "song") {
+      songReport(data);
+    } else if (data.type === "loaded") {
       loading = false;
       markRange(data.keys);
       say(`Ready, ${data.engine}: ${data.samples} samples, ${data.layers} velocity layers, ${context.sampleRate} Hz.`);
@@ -225,7 +228,11 @@ function panic() {
   $("pedal").classList.remove("down");
   $("sostenuto").classList.remove("down");
 }
-$("panic").onclick = panic;
+function silence() {                        // the button and Esc also stop a recording
+  transport("pause");
+  panic();
+}
+$("panic").onclick = silence;
 $("velocity").oninput = () => { $("velocity-value").textContent = $("velocity").value; };
 
 // on-screen keyboard, 88 keys
@@ -270,11 +277,11 @@ let octave = 60;
 const typed = new Map();      // physical key -> note, so an octave change cannot stick one
 
 window.addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || e.target.type === "file") return;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.type === "file" || e.target.type === "search" || e.target.id === "piece") return;
   const i = LAYOUT.indexOf(e.code);
   if (e.code === "Space") { e.preventDefault(); if (!e.repeat) pedal(true); }
   else if (e.code === "ShiftLeft" || e.code === "ShiftRight") { if (!e.repeat) sostenuto(true); }
-  else if (e.code === "Escape") panic();
+  else if (e.code === "Escape") silence();
   else if (e.code === "KeyZ") octave = Math.max(24, octave - 12);
   else if (e.code === "KeyX") octave = Math.min(96, octave + 12);
   else if (i >= 0 && !e.repeat) { typed.set(e.code, octave + i); noteOn(octave + i); }
@@ -290,6 +297,150 @@ window.addEventListener("blur", () => {         // key releases are lost with th
   mouseTo(null);
   sostenuto(false);
 });
+
+// ---- recordings -------------------------------------------------------------
+let index = [];                 // MAESTRO: [composer, title, year, seconds, file]
+let playing = false, seeking = false, songLength = 0, position = 0;
+let starts = [];                // where the music resumes after a pause, seconds
+const LEAD_S = 0.3;             // a skip lands this much before the first note
+
+// the last start at or before `seconds`
+const startAt = (seconds) => starts.findLastIndex((t) => t - LEAD_S <= seconds + 0.01);
+
+function showSection() {
+  $("section").textContent = starts.length > 1 ? `section ${Math.max(0, startAt(position)) + 1} of ${starts.length}` : "";
+}
+
+// a tick under the seek bar at every start but the first
+function showMarks(length) {
+  $("marks").textContent = "";
+  for (const t of starts.slice(1)) {
+    const mark = document.createElement("i"), f = (t - LEAD_S) / length;
+    mark.style.left = `calc(8px + (100% - 16px) * ${f.toFixed(5)})`;      // the thumb is about 16 px wide
+    mark.title = clockText(t);
+    $("marks").append(mark);
+  }
+}
+
+function skip(to) {
+  position = Math.max(0, to);
+  transport("seek", position);
+}
+
+const clockText = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const transport = (action, seconds) => post({ type: "transport", action, seconds });
+
+function songReport(data) {
+  playing = data.playing;
+  if (data.length !== songLength) showMarks(data.length);
+  songLength = data.length;
+  position = data.seconds;
+  showSection();
+  $("play").textContent = playing ? "Pause" : "Play";
+  for (const [status, a, b] of data.events) {
+    const type = status >> 4;
+    if (type === 9 || type === 8) show(a, type === 9 && b > 0);
+    else if (a === 64) $("pedal").classList.toggle("down", b >= 64);
+    else if (a === 66) $("sostenuto").classList.toggle("down", b >= 64);
+    else if (a === 123) {
+      for (const el of keyElements.values()) el.classList.remove("down");
+      $("pedal").classList.remove("down");
+      $("sostenuto").classList.remove("down");
+    }
+  }
+  if (!seeking) $("seek").value = songLength ? data.seconds / songLength : 0;
+  $("time").textContent = `${clockText(data.seconds)} / ${clockText(songLength)}`;
+}
+
+// audio must run and a piano must be loaded (or on its way) before anything plays
+async function ready() {
+  await startAudio();
+  await context.resume();
+  if (!loaded && !loading) loadPicked();
+}
+
+async function playSong(getBuffer, title) {
+  try {
+    const events = parseMidi(await getBuffer());
+    await ready();
+    starts = startsAfterPauses(events);
+    songLength = 0;                     // draw the marks again
+    post({ type: "song", events, play: true });
+    $("song-title").textContent = title;
+    for (const id of ["play", "stop", "seek", "previous", "next"]) $(id).disabled = false;
+  } catch (e) {
+    say(e.message, true);
+  }
+}
+
+function playPiece(i) {
+  const [composer, title, year, , file] = index[i];
+  playSong(async () => {
+    const response = await fetch(`maestro/${file}`);
+    if (!response.ok) throw new Error(`maestro/${file} is missing: run tools/make_maestro.py again`);
+    return response.arrayBuffer();
+  }, `${composer}: ${title} (${year})`);
+}
+
+function listPieces() {
+  const composer = $("composer").value, words = $("search").value.toLowerCase().split(/\s+/).filter(Boolean);
+  $("piece").textContent = "";
+  for (const [i, [c, title, year, seconds]] of index.entries()) {
+    const text = `${c} ${title} ${year}`.toLowerCase();
+    if ((composer && c !== composer) || !words.every((w) => text.includes(w))) continue;
+    $("piece").add(new Option(`${composer ? "" : `${c}: `}${title} (${year}, ${clockText(seconds)})`, i));
+  }
+}
+
+async function listRecordings() {
+  const response = await fetch("maestro/index.json").catch(() => null);
+  if (!response?.ok) return;                  // not set up: MIDI files can still be opened
+  index = await response.json();
+  $("composer").add(new Option("all composers", ""));
+  for (const c of new Set(index.map((r) => r[0]))) $("composer").add(new Option(c, c));
+  listPieces();
+  $("maestro").hidden = false;
+}
+listRecordings();
+
+$("composer").onchange = () => { $("composer").blur(); listPieces(); };
+$("search").oninput = listPieces;
+$("piece").ondblclick = () => { if ($("piece").value) playPiece(Number($("piece").value)); };
+$("piece").onkeydown = (e) => { if (e.key === "Enter" && $("piece").value) playPiece(Number($("piece").value)); };
+$("play-piece").onclick = () => {
+  $("play-piece").blur();
+  if ($("piece").options.length) playPiece(Number($("piece").value || $("piece").options[0].value));
+};
+$("midi-file").onchange = () => {
+  const file = $("midi-file").files[0];
+  if (file) playSong(() => file.arrayBuffer(), file.name);
+};
+$("play").onclick = async () => {
+  $("play").blur();
+  await ready();
+  transport(playing ? "pause" : "play");
+};
+$("stop").onclick = () => { $("stop").blur(); transport("stop"); };
+$("previous").onclick = () => {
+  $("previous").blur();
+  // the start of this section, or of the one before when hardly into it
+  const i = startAt(position - 2);
+  skip(i < 0 ? 0 : starts[i] - LEAD_S);
+};
+$("next").onclick = () => {
+  $("next").blur();
+  const t = starts.find((t) => t - LEAD_S > position + 0.05);
+  if (t !== undefined) skip(t - LEAD_S);
+};
+$("seek").oninput = () => {
+  seeking = true;
+  $("time").textContent = `${clockText($("seek").value * songLength)} / ${clockText(songLength)}`;
+};
+$("seek").onchange = () => {
+  seeking = false;
+  transport("seek", $("seek").value * songLength);
+  $("seek").blur();
+};
 
 // ---- MIDI input -------------------------------------------------------------
 async function setupMidi() {

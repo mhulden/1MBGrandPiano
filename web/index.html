@@ -21,6 +21,12 @@
   #pedal, #sostenuto { padding: 0 10px; border: 1px solid #888; border-radius: 4px; }
   #pedal.down, #sostenuto.down { background: var(--accent); color: #fff; }
   .hint { opacity: 0.7; }
+  #piece { width: 100%; }
+  #seekbar { flex: 1; min-width: 200px; position: relative; display: flex; }
+  #seek { width: 100%; margin: 0; }
+  #marks i { position: absolute; top: 100%; width: 1px; height: 7px; background: currentColor; opacity: 0.6; }
+  #time { font-variant-numeric: tabular-nums; }
+  h2 { font-size: 16px; margin: 20px 0 4px; }
 </style>
 </head>
 <body>
@@ -70,6 +76,29 @@
   <label for="damper">Damper speed</label><input type="range" id="damper" min="0.2" max="4" step="0.05"><span id="damper-value"></span>
   <label for="velCurve">Velocity curve</label><input type="range" id="velCurve" min="0.5" max="4" step="0.05"><span id="velCurve-value"></span>
 </div>
+
+<h2>Recordings</h2>
+<div id="maestro" hidden>
+  <div class="row">
+    <label>composer <select id="composer"></select></label>
+    <input type="search" id="search" placeholder="search titles">
+    <button id="play-piece">Play selected</button>
+  </div>
+  <select id="piece" size="8"></select>
+  <div class="hint">Performances from the <a href="https://magenta.tensorflow.org/datasets/maestro">MAESTRO dataset</a>
+    (Google Magenta), <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>.</div>
+</div>
+<div class="row"><label>MIDI file <input type="file" id="midi-file" accept=".mid,.midi"></label></div>
+<div class="row">
+  <button id="play" disabled>Play</button>
+  <button id="stop" disabled>Stop</button>
+  <button id="previous" disabled title="back to the last pause">⏮</button>
+  <button id="next" disabled title="on to the next pause">⏭</button>
+  <span id="seekbar"><input type="range" id="seek" min="0" max="1" step="0.001" value="0" disabled><span id="marks"></span></span>
+  <span id="time">0:00 / 0:00</span>
+  <span id="section" class="hint"></span>
+</div>
+<div id="song-title" class="hint"></div>
 
 <div class="row meters">
   <div>voices <span id="voices">0</span></div>
