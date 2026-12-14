@@ -5,11 +5,11 @@
 
 The goal of this project is to see if a grand piano model can be squeezed into a roughly 1 MB download, be playable with a web interface, while maintaining realistic sound quality.
 
-Click on the screenshot for a live demo of the player. Then click "Load splendid.pmod" in the app.
+Click on the screenshot for a live demo of the player. Then load a piano in the app.
 
 <a href="https://mhulden.github.io/1MBGrandPiano"><img src="images/pmod-player-screenshot.png" alt="The browser player: an 88-key keyboard with sound controls" width="50%"></a>
 
-The current main piano model file (splendid.pmod) is just a hair over 1 MB (1,136,533 bytes). The player is 81K in Wasm.
+The current smallest piano model file (headroom-close.pmod) is well under 1 MB (789,848). The player is 98K in Wasm.
 
 
 ## Main approach
