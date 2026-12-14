@@ -104,7 +104,7 @@ release and pedal noises and the soft and sostenuto pedals are missing, for exam
 - [engine/PMOD.md](engine/PMOD.md): the `.pmod` file format
 - [web/README.md](web/README.md): the browser player, and how to run it yourself
 
-The piano samples come from [SplendidGrandPiano](https://github.com/sfzinstruments/SplendidGrandPiano), and [Salamander Grand Piano](https://sfzinstruments.github.io/pianos/salamander/).
+The piano samples used to build the models come from [SplendidGrandPiano](https://github.com/sfzinstruments/SplendidGrandPiano), and [Salamander Grand Piano](https://sfzinstruments.github.io/pianos/salamander/), and [Headroom Piano](https://github.com/sfzinstruments/BengtNilsson.HeadroomPiano).
 
 ## Files
 
