@@ -27,7 +27,7 @@
 #define QUIET 1e-6f             /* a bank below this and not driven is switched off */
 
 /* ---- load time: choose the partials of every key ------------------------- */
-typedef struct { double f, aL, aR, amp; } partial;
+typedef struct { double f, sigma, aL, aR, amp; } partial;
 
 static int by_amp(const void *a, const void *b)
 {
@@ -98,13 +98,16 @@ int pm_resonance_build(pm_model *m)
             if (f >= 0.45 * m->rate) continue;
             partial *q = &all[n++];
             q->f = f;
+            q->sigma = s->sigma[i] * p->ratio;
             q->aL = hypot(s->aL_re[i], s->aL_im[i]);
             q->aR = hypot(s->aR_re[i], s->aR_im[i]);
             q->amp = hypot(q->aL, q->aR);
         }
         qsort(all, (size_t)n, sizeof *all, by_amp);
 
-        /* the strongest mode of each partial, strongest partials first */
+        /* partials in the order of their strongest modes; each string is tuned to the mode
+         * of its partial that carries the most energy (the strongest is often a short-lived
+         * one, a little off the pitch that rings on) */
         double spacing = 0.4 * 440.0 * pow(2.0, (key - 69) / 12.0);
         spacing = spacing < 7 ? 7 : spacing > 80 ? 80 : spacing;
         pm_bank *b = &m->bank[key];
@@ -113,13 +116,18 @@ int pm_resonance_build(pm_model *m)
             int k = 0;
             while (k < b->n && fabs(all[i].f - b->freq[k]) >= spacing) k++;
             if (k < b->n) continue;
+            double tune = all[i].f, most = 0, reach = fmin(spacing, 0.015 * all[i].f);
+            for (int j = 0; j < n; j++) {
+                double energy = all[j].amp * all[j].amp / all[j].sigma;
+                if (fabs(all[j].f - all[i].f) < reach && energy > most) { most = energy; tune = all[j].f; }
+            }
             /* not the decay of the struck note's mode: its strongest is the fast prompt sound,
              * and an undamped string rings far longer */
-            double sigma = SIGMA_G3 * sqrt(all[i].f / 196);
+            double sigma = SIGMA_G3 * sqrt(tune / 196);
             sigma = sigma < MIN_SIGMA ? MIN_SIGMA : sigma > MAX_SIGMA ? MAX_SIGMA : sigma;
-            double r = exp(-sigma / m->rate), w = 2 * PI * all[i].f / m->rate;
+            double r = exp(-sigma / m->rate), w = 2 * PI * tune / m->rate;
             double couple = COUPLING / m->rate * sqrt(all[i].amp / all[0].amp);
-            b->freq[b->n] = (float)all[i].f;
+            b->freq[b->n] = (float)tune;
             b->hr[b->n] = (float)(pow(r, PM_HOP) * cos(w * PM_HOP));
             b->hi[b->n] = (float)(pow(r, PM_HOP) * sin(w * PM_HOP));
             b->couple[b->n] = (float)(couple * PM_HOP * PM_FFT / power);
@@ -127,7 +135,7 @@ int pm_resonance_build(pm_model *m)
             b->late_im[b->n] = (float)(sin(3 * PM_HOP * w) / PM_FFT);
             b->outL[b->n] = (float)(all[i].aL / all[i].amp);
             b->outR[b->n] = (float)(all[i].aR / all[i].amp);
-            b->bin[b->n] = pm_spectral_taps(all[i].f / m->rate, sigma / m->rate, b->tap[b->n]);
+            b->bin[b->n] = pm_spectral_taps(tune / m->rate, sigma / m->rate, b->tap[b->n]);
             b->n++;
         }
         free(all);

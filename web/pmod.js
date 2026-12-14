@@ -469,17 +469,24 @@ function buildBank(m, key) {
     const f = s.freq[i] * p.ratio;
     if (f >= 0.45 * m.rate) continue;
     const aL = Math.hypot(s.aLre[i], s.aLim[i]), aR = Math.hypot(s.aRre[i], s.aRim[i]);
-    all.push({ f, aL, aR, amp: Math.hypot(aL, aR) });
+    all.push({ f, sigma: s.sigma[i] * p.ratio, aL, aR, amp: Math.hypot(aL, aR) });
   }
   all.sort((x, y) => y.amp - x.amp);
   const spacing = spacingFor(key);
   for (const q of all) {
     if (bank.n >= PARTIALS || q.amp < 0.01 * all[0].amp) break;
     if (bank.freq.some((f) => Math.abs(q.f - f) < spacing)) continue;
-    const sigma = clamp(SIGMA_G3 * Math.sqrt(q.f / 196), MIN_SIGMA, MAX_SIGMA);   // an open string's decay
-    const r = Math.exp(-sigma / m.rate), w = 2 * PI * q.f / m.rate, hop = Math.pow(r, HOP);
+    // tune to the mode of this partial that carries the most energy
+    let tune = q.f, most = 0;
+    const reach = Math.min(spacing, 0.015 * q.f);
+    for (const o of all) {
+      const energy = o.amp * o.amp / o.sigma;
+      if (Math.abs(o.f - q.f) < reach && energy > most) { most = energy; tune = o.f; }
+    }
+    const sigma = clamp(SIGMA_G3 * Math.sqrt(tune / 196), MIN_SIGMA, MAX_SIGMA);   // an open string's decay
+    const r = Math.exp(-sigma / m.rate), w = 2 * PI * tune / m.rate, hop = Math.pow(r, HOP);
     const k = bank.n++;
-    bank.freq.push(q.f);
+    bank.freq.push(tune);
     bank.hr[k] = hop * Math.cos(w * HOP);
     bank.hi[k] = hop * Math.sin(w * HOP);
     bank.couple[k] = COUPLING / m.rate * Math.sqrt(q.amp / all[0].amp) * HOP * FFT / power;
@@ -487,7 +494,7 @@ function buildBank(m, key) {
     bank.lateIm[k] = Math.sin(3 * HOP * w) / FFT;
     bank.outL[k] = q.aL / q.amp;
     bank.outR[k] = q.aR / q.amp;
-    bank.bin[k] = spectralTaps(q.f / m.rate, sigma / m.rate, bank.tap, 2 * TAPS * k);
+    bank.bin[k] = spectralTaps(tune / m.rate, sigma / m.rate, bank.tap, 2 * TAPS * k);
   }
   for (let l = 0; l < m.nLayers; l++) if (m.program[key][l]) findNear(m.program[key][l], bank);
   return bank;
