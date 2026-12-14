@@ -210,17 +210,20 @@ function midi(data) {
   if (type === 9 && b > 0) { show(a, true); $("last").textContent = `key ${a}, velocity ${b}`; }
   else if (type === 8 || type === 9) show(a, false);
   else if (type === 11 && a === 64) $("pedal").classList.toggle("down", b >= 64);
+  else if (type === 11 && a === 66) $("sostenuto").classList.toggle("down", b >= 64);
   post({ type: "midi", data: [status, a ?? 0, b ?? 0] });
 }
 const noteOn = (key, velocity = Number($("velocity").value)) => midi([0x90, key, velocity]);
 const noteOff = (key) => midi([0x80, key, 0]);
 const pedal = (down) => midi([0xb0, 64, down ? 127 : 0]);
+const sostenuto = (down) => midi([0xb0, 66, down ? 127 : 0]);
 
 function panic() {
   post({ type: "reset" });
   reverb?.flush();
   for (const el of keyElements.values()) el.classList.remove("down");
   $("pedal").classList.remove("down");
+  $("sostenuto").classList.remove("down");
 }
 $("panic").onclick = panic;
 $("velocity").oninput = () => { $("velocity-value").textContent = $("velocity").value; };
@@ -260,7 +263,7 @@ $("keyboard").onpointerdown = (e) => { e.preventDefault(); mouseTo(keyAt(e)); };
 window.addEventListener("pointermove", (e) => { if (mouseKey !== null && e.buttons) mouseTo(keyAt(e) ?? mouseKey); });
 window.addEventListener("pointerup", () => mouseTo(null));
 
-// computer keyboard: two rows as piano keys, Z / X octave, space = pedal
+// computer keyboard: two rows as piano keys, Z / X octave, space = pedal, shift = sostenuto
 const LAYOUT = ["KeyA", "KeyW", "KeyS", "KeyE", "KeyD", "KeyF", "KeyT", "KeyG", "KeyY", "KeyH", "KeyU", "KeyJ",
   "KeyK", "KeyO", "KeyL", "KeyP", "Semicolon"];
 let octave = 60;
@@ -270,6 +273,7 @@ window.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.target.type === "file") return;
   const i = LAYOUT.indexOf(e.code);
   if (e.code === "Space") { e.preventDefault(); if (!e.repeat) pedal(true); }
+  else if (e.code === "ShiftLeft" || e.code === "ShiftRight") { if (!e.repeat) sostenuto(true); }
   else if (e.code === "Escape") panic();
   else if (e.code === "KeyZ") octave = Math.max(24, octave - 12);
   else if (e.code === "KeyX") octave = Math.min(96, octave + 12);
@@ -277,12 +281,14 @@ window.addEventListener("keydown", (e) => {
 });
 window.addEventListener("keyup", (e) => {
   if (e.code === "Space") { e.preventDefault(); pedal(false); }
+  else if (e.code === "ShiftLeft" || e.code === "ShiftRight") sostenuto(false);
   else if (typed.has(e.code)) { noteOff(typed.get(e.code)); typed.delete(e.code); }
 });
 window.addEventListener("blur", () => {         // key releases are lost with the focus
   for (const key of typed.values()) noteOff(key);
   typed.clear();
   mouseTo(null);
+  sostenuto(false);
 });
 
 // ---- MIDI input -------------------------------------------------------------

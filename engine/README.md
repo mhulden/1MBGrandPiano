@@ -78,11 +78,14 @@ the direct sound.
 - **Keys without a sample** are transposed from the sampled one, as the SFZ maps them.
 - **Release:** the whole voice is damped at a per-key rate taken from the SFZ. The top keys have no dampers.
 - **Pedal:** continuous, with the SFZ's half-pedal curve. Pressing it again catches notes still ringing.
+- **Sostenuto** (`pm_engine_sostenuto`, CC 66): the keys held when it goes down keep their dampers
+  up, and their strings open, until it is let go. It catches held keys only, not keys whose dampers
+  are up because of the damper pedal.
 - **Soft playing** below velocity 54 closes a low-pass filter gradually (the SFZ switches it at 40).
 - **Voices:** a re-struck key fades its old voice over 0.5 s; beyond the limit the quietest is faded.
 - **Output** is not limited. The default gain of 0.35 leaves headroom, but dense playing can exceed 1.
 
-Not modelled: release and pedal noises, soft and sostenuto pedals, and
+Not modelled: release and pedal noises, the soft pedal, and
 dampers acting faster on high partials than on low ones.
 
 ## Cost, one core of an NVIDIA GB10 (ARM)

@@ -35,7 +35,7 @@ keep that credit and the instrument's name.
   accept the warning about the self-signed certificate. It listens on all
   addresses; `--bind` and `--port` change that. The certificate is kept in
   `~/.cache/pmod-player`; delete it there if the machine's address changes.
-- Notes, sustain pedal (CC 64, half pedal too) and all notes / sound off
+- Notes, sustain pedal (CC 64, half pedal too), sostenuto (CC 66) and all notes / sound off
   (CC 123, 120) are understood, on every channel.
 
 ## How it is put together

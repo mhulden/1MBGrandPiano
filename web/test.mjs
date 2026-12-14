@@ -108,6 +108,8 @@ compare("between layers, transposed", song(note(0, 61, 80, 1), note(0.5, 37, 103
 compare("pedal, re-strike, resonance", song([[0, 0xb0, 64, 127], [2.5, 0xb0, 64, 60], [3, 0xb0, 64, 0]],
   note(0.1, 48, 100, 0.3), note(0.4, 60, 90, 0.3), note(0.8, 60, 110, 0.2), note(1.2, 67, 70, 0.2)), 1);
 compare("held silently, then struck", song(note(0, 48, 1, 3), note(0.5, 60, 110, 0.4)), 1);
+compare("sostenuto, then pedal", song([[0.5, 0xb0, 66, 127], [0.7, 0xb0, 66, 100], [3, 0xb0, 64, 127], [3.5, 0xb0, 66, 0], [4, 0xb0, 64, 0]],
+  note(0.1, 48, 100, 1), note(1.5, 60, 110, 0.3), note(2.2, 48, 90, 0.3)), 1);
 compare("voice stealing (80 keys)", song(...Array.from({ length: 80 }, (_, i) => note(i * 0.02, 25 + i, 90, 1))), 1);
 
 for (const voices of [8, 16, 32, 64]) {

@@ -36,6 +36,8 @@ void pm_engine_free(pm_engine *engine);
 void pm_engine_note_on(pm_engine *engine, int midi_key, int velocity);   /* velocity 0 = off */
 void pm_engine_note_off(pm_engine *engine, int midi_key);
 void pm_engine_sustain(pm_engine *engine, float amount);    /* 0 up ... 1 down, half pedal between */
+/* The middle pedal: the keys held when it goes down keep their dampers up until it is let go. */
+void pm_engine_sostenuto(pm_engine *engine, int down);
 void pm_engine_all_notes_off(pm_engine *engine);            /* dampers on every voice */
 void pm_engine_reset(pm_engine *engine);                    /* silence immediately */
 

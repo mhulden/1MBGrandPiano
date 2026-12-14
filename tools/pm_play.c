@@ -20,6 +20,7 @@ static void handle(pm_engine *e, const snd_seq_event_t *ev)
     case SND_SEQ_EVENT_NOTEOFF: pm_engine_note_off(e, ev->data.note.note); break;
     case SND_SEQ_EVENT_CONTROLLER:
         if (ev->data.control.param == 64) pm_engine_sustain(e, ev->data.control.value / 127.0f);
+        else if (ev->data.control.param == 66) pm_engine_sostenuto(e, ev->data.control.value >= 64);
         else if (ev->data.control.param == 120) pm_engine_reset(e);
         else if (ev->data.control.param == 123) pm_engine_all_notes_off(e);
         break;

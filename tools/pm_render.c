@@ -132,6 +132,7 @@ static void send(pm_engine *e, const event *ev)
     case 9:  pm_engine_note_on(e, ev->a, ev->b); break;
     case 8:  pm_engine_note_off(e, ev->a); break;
     case 11: if (ev->a == 64) pm_engine_sustain(e, ev->b / 127.0f);
+             else if (ev->a == 66) pm_engine_sostenuto(e, ev->b >= 64);
              else if (ev->a == 123) pm_engine_all_notes_off(e);
              break;
     }

@@ -46,6 +46,8 @@ struct pm_engine {
     pm_resonance res;
     float res_gain;                 /* follows the switch and level without clicks */
     char held[PM_KEYS];             /* key physically down */
+    char sostenuto;                 /* the middle pedal is down ... */
+    char latched[PM_KEYS];          /* ... and holds these keys' dampers up */
     int64_t clock;                  /* samples rendered */
     float spec_re[PM_FFT + 2 * PM_TAPS], spec_im[PM_FFT + 2 * PM_TAPS];  /* a frame, bins -PM_TAPS ... */
     float ola[4][PM_HOP];           /* frames: left and right ready, left and right tails */
@@ -135,7 +137,7 @@ static voice *allocate(pm_engine *e)
             continue;
         }
         sounding++;
-        float score = v->level * (v->key_down ? 1.0f : 0.25f);     /* prefer released */
+        float score = v->level * (v->key_down || e->latched[v->key] ? 1.0f : 0.25f);     /* prefer released */
         if (!quietest || score < best) { quietest = v; best = score; }
     }
     if (sounding >= e->max_voices && quietest) {
@@ -267,10 +269,19 @@ void pm_engine_sustain(pm_engine *e, float amount)
     e->pedal = amount < 0 ? 0 : amount > 1 ? 1 : amount;
 }
 
+void pm_engine_sostenuto(pm_engine *e, int down)
+{
+    if (!down == !e->sostenuto) return;        /* continuous pedals send many values */
+    e->sostenuto = down != 0;
+    if (down) memcpy(e->latched, e->held, sizeof e->latched);
+    else memset(e->latched, 0, sizeof e->latched);
+}
+
 void pm_engine_all_notes_off(pm_engine *e)
 {
     e->pedal = 0;
     memset(e->held, 0, sizeof e->held);
+    pm_engine_sostenuto(e, 0);
     for (int i = 0; i < e->n_voices; i++) e->v[i].key_down = 0;
 }
 
@@ -278,6 +289,7 @@ void pm_engine_reset(pm_engine *e)
 {
     e->pedal = 0;
     memset(e->held, 0, sizeof e->held);
+    pm_engine_sostenuto(e, 0);
     for (int i = 0; i < e->n_voices; i++) e->v[i].active = 0;
     pm_resonance_clear(&e->res);
     memset(e->ola, 0, sizeof e->ola);
@@ -485,7 +497,7 @@ static void render_voice(pm_engine *e, voice *v, float *left, float *right, int 
 
     /* envelope: dampers, retrigger or stealing, and the end of the recording */
     float decay = v->kill_rate;
-    if (!v->key_down)
+    if (!v->key_down && !e->latched[v->key])
         decay += m->damper_rate[v->key] * e->param[PM_PARAM_DAMPER] * (1 - pedal_hold(e->pedal));
     float next = v->env * expf(-decay * (float)frames / rate);
     float past = src_time - (float)s->seconds;
@@ -525,7 +537,7 @@ static void voice_frame(pm_engine *e, voice *v, float *yr, float *yi, int string
     }
     /* the envelope at the frame's centre, assuming the dampers stay as they are */
     float rate = (float)m->rate, decay = v->kill_rate;
-    if (!v->key_down)
+    if (!v->key_down && !e->latched[v->key])
         decay += m->damper_rate[v->key] * e->param[PM_PARAM_DAMPER] * (1 - pedal_hold(e->pedal));
     float past = (float)(p->start + (v->age + PM_HOP) / rate * p->ratio) - (float)p->sample->seconds;
     float tail = past <= 0 ? 1 : past < (float)TAIL_S ? 1 - past / (float)TAIL_S : 0;
@@ -621,8 +633,9 @@ static void engine_frame(pm_engine *e)
         float hold = pedal_hold(e->pedal);
         for (int k = 0; k < PM_KEYS; k++) {
             float damper = m->damper_rate[k];
-            float open = e->held[k] || damper <= 0 ? 1 : hold;
-            float damping = e->held[k] ? 0 : damper * e->param[PM_PARAM_DAMPER] * (1 - hold);
+            int up = e->held[k] || e->latched[k];
+            float open = up || damper <= 0 ? 1 : hold;
+            float damping = up ? 0 : damper * e->param[PM_PARAM_DAMPER] * (1 - hold);
             pm_resonance_frame(m, &e->res, k, open, damping, !e->young[k], to, e->mono, e->heard, yr, yi);
         }
         fold(yr);

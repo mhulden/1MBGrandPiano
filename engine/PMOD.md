@@ -1,4 +1,4 @@
-# The `.pmod` file format, version 1
+# The `.pmod` file format, versions 1 and 2
 
 A `.pmod` file holds one instrument. Each stored sample (one recorded note at one
 velocity layer) is described by three things:
@@ -9,9 +9,18 @@ velocity layer) is described by three things:
 
 A table of **regions** says which sample each key and velocity layer uses.
 
+There are two versions, with the same overall layout:
+
+- **1**: up to 4 velocity layers, each standing for the same MIDI velocity on every
+  key. Sample levels are whatever the sample library chose; the player's velocity
+  gain makes the dynamics.
+- **2**: up to 16 layers per key, each recording with its own velocity, and each
+  sample with a `level` that restores how loud it was recorded. Recordings are
+  expected to follow level ∝ (velocity / 127)².
+
 The writer is `analysis/export.py`. The readers are `engine/pm_model.c` and its JavaScript port,
 `web/pmod.js`.
-`splendid.pmod` (226 samples, 4 layers) is 1.14 MB.
+`splendid.pmod` (version 1, 226 samples, 4 layers) is 1.14 MB.
 
 ## Conventions
 
@@ -33,9 +42,9 @@ between them or after them.
 | Type | Field | Meaning |
 |---|---|---|
 | 4 bytes | `magic` | `PMOD` |
-| u32 | `version` | 1 |
+| u32 | `version` | 1 or 2 |
 | f32 | `source_rate` | Hz (44100 here) |
-| u32 | `n_layers` | velocity layers, 1 to 4 |
+| u32 | `n_layers` | velocity layers, 1 to 4; version 2: most layers of any key, 1 to 16 |
 | u32 | `n_times` | noise time points, 1 to 16 |
 | u32 | `n_bands` | noise bands, 1 to 32 |
 | u32 | `n_samples` | stored samples, at most 4096 |
@@ -45,7 +54,7 @@ between them or after them.
 
 | Type | Field | Meaning |
 |---|---|---|
-| f32[`n_layers`] | `layer_centre` | MIDI velocity that each layer represents, softest first |
+| f32[`n_layers`] | `layer_centre` | **version 1 only**: MIDI velocity that each layer represents, softest first |
 | f32[`n_times`] | `times` | recording times of the noise levels, ascending, starting at 0 |
 | f32[`n_bands` + 1] | `band_edge_hz` | edges of the noise bands, ascending, starting at 0 |
 
@@ -53,7 +62,7 @@ between them or after them.
 
 | Type | Field | Meaning |
 |---|---|---|
-| u8 | `layer` | index into `layer_centre` |
+| u8 | `layer` | version 1: index into `layer_centre`. Version 2: MIDI velocity of the recording, 1 to 127 |
 | u8 | `lokey` | first MIDI key covered |
 | u8 | `hikey` | last MIDI key covered (inclusive) |
 | u8 | `keycentre` | key at which the sample plays at its recorded pitch |
@@ -61,7 +70,7 @@ between them or after them.
 | u16 | `offset` | playback starts this many source-rate samples into the recording |
 | f32 | `damper_seconds` | time to fall 60 dB after release; 0 = the key has no damper |
 
-If two regions cover the same key and layer, the first one counts. The damper time
+If two regions cover the same key and layer (or velocity), the first one counts. The damper time
 is a property of the key, so the regions of all layers of a key should agree.
 
 ### Sample (`n_samples` of them, variable length)
@@ -72,6 +81,7 @@ is a property of the key, so the regions of all layers of a key should agree.
 | u32 | `frames` | length of the original recording, in source-rate samples |
 | u8 | `n_times` | noise time points stored here, 1 to the header's `n_times` |
 | 3 bytes | `pad` | zero |
+| f32 | `level` | **version 2 only**: multiply the mode amplitudes, the noise amplitude (add 20 log10 `level` dB) and the attack by this |
 | 8 bytes × `n_modes` | modes | see below |
 | i8[`n_times`][2][`n_bands`] | `noise` | indexed by time, channel, band |
 | f32 | `attack_scale` | gain to apply to the decoded attack |
@@ -169,21 +179,22 @@ the file: the player applies it.
 These are choices made by `engine/`, not part of the format. Another reader may do
 them differently.
 
-- Velocity gain `(velocity / 127)²`, and an output gain.
+- Velocity gain `(velocity / 127)²`, and an output gain. For version 2 the
+  recordings already carry that law, so the gain is `(velocity / v)²`, where `v`
+  is the velocity of the take, or between two takes their geometric interpolation.
 - Between two layer centres: the nearer layer's modes, with one gain per partial
   toward the other layer, and noise levels interpolated in dB.
-- A low-pass filter below the softest layer's centre.
+- Version 1: a low-pass filter below the softest layer's centre.
 - After `frames` is reached: modes fade out over 2 s, noise over 1 s.
 - Damper, half-pedal, re-strike and voice-stealing behaviour.
 - Sympathetic resonance, built at load time from the modes.
 
 ## Changing the format
 
-The following are fixed by version 1 and are **not** stored in the file: the
+The following are fixed by both versions and are **not** stored in the file: the
 frequency, decay, amplitude and phase codes, the 1.5 dB noise step, the 1024-point
 Hann definition of noise power, the 0.1 s attack with its 0.06 s crossover, and
 48 kHz Opus in 960-sample packets. Changing any of them, or the layout, needs a new
 version number and a matching change in `export.py`, `pm_model.c` and `web/pmod.js`.
 
-The limit of 4 velocity layers comes from the engine (`PM_MAX_LAYERS`). An
-instrument with more needs that raised.
+The limit of 16 layers per key comes from the engine (`PM_MAX_LAYERS`).

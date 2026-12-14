@@ -579,6 +579,8 @@ export class Engine {
       z2: [new Float64Array(2), new Float64Array(2)],
     }));
     this.held = new Uint8Array(KEYS);
+    this.sostenutoDown = false;
+    this.latched = new Uint8Array(KEYS);         // keys the middle pedal holds
     this.clock = 0;                                         // samples rendered
     this.specRe = new Float64Array(SPEC);
     this.specIm = new Float64Array(SPEC);
@@ -613,7 +615,7 @@ export class Engine {
         continue;
       }
       sounding++;
-      const score = v.level * (v.keyDown ? 1 : 0.25);       // prefer released
+      const score = v.level * (v.keyDown || this.latched[v.key] ? 1 : 0.25);       // prefer released
       if (!quietest || score < best) { quietest = v; best = score; }
     }
     if (sounding >= this.maxVoices && quietest) {
@@ -726,15 +728,24 @@ export class Engine {
 
   sustain(amount) { this.pedal = clamp(amount, 0, 1); }
 
+  sostenuto(down) {                              // holds the dampers of the keys held now
+    if (!!down === this.sostenutoDown) return;
+    this.sostenutoDown = !!down;
+    if (down) this.latched.set(this.held);
+    else this.latched.fill(0);
+  }
+
   allNotesOff() {
     this.pedal = 0;
     this.held.fill(0);
+    this.sostenuto(false);
     for (const v of this.voices) v.keyDown = false;
   }
 
   reset() {
     this.pedal = 0;
     this.held.fill(0);
+    this.sostenuto(false);
     for (const v of this.voices) v.active = false;
     this.clearResonance();
     for (const a of [...this.ola, ...this.noiseAmp, this.direct]) a.fill(0);
@@ -900,7 +911,7 @@ export class Engine {
 
     // envelope: dampers, retrigger or stealing, and the end of the recording
     let decay = v.killRate;
-    if (!v.keyDown) decay += m.damperRate[v.key] * this.param.damper * (1 - pedalHold(this.pedal));
+    if (!v.keyDown && !this.latched[v.key]) decay += m.damperRate[v.key] * this.param.damper * (1 - pedalHold(this.pedal));
     const next = v.env * Math.exp(-decay * frames / rate);
     const past = srcTime - s.seconds;
     const tail = past <= 0 ? 1 : past < TAIL_S ? 1 - past / TAIL_S : 0;
@@ -950,7 +961,7 @@ export class Engine {
     // the envelope at the frame's centre, assuming the dampers stay as they are
     const rate = m.rate;
     let decay = v.killRate;
-    if (!v.keyDown) decay += m.damperRate[v.key] * this.param.damper * (1 - pedalHold(this.pedal));
+    if (!v.keyDown && !this.latched[v.key]) decay += m.damperRate[v.key] * this.param.damper * (1 - pedalHold(this.pedal));
     const past = p.start + (v.age + HOP) / rate * p.ratio - p.sample.seconds;
     const tail = past <= 0 ? 1 : past < TAIL_S ? 1 - past / TAIL_S : 0;
     const g = v.gain * tail * v.env * Math.exp(-decay * HOP / rate);
@@ -1086,8 +1097,9 @@ export class Engine {
       const hold = pedalHold(this.pedal);
       for (let k = 0; k < KEYS; k++) {
         const damper = m.damperRate[k];
-        const open = this.held[k] || damper <= 0 ? 1 : hold;
-        const damping = this.held[k] ? 0 : damper * this.param.damper * (1 - hold);
+        const up = this.held[k] || this.latched[k];
+        const open = up || damper <= 0 ? 1 : hold;
+        const damping = up ? 0 : damper * this.param.damper * (1 - hold);
         this.resonateKey(k, open, damping, !this.young[k], to);
       }
       this.fold(yr);
@@ -1136,6 +1148,7 @@ export class Engine {
     else if (type === 8) this.noteOff(a);
     else if (type === 11) {
       if (a === 64) this.sustain(b / 127);
+      else if (a === 66) this.sostenuto(b >= 64);
       else if (a === 123) this.allNotesOff();
       else if (a === 120) this.reset();
     }
