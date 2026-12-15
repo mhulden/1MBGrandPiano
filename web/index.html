@@ -18,8 +18,8 @@
   #keyboard .black { height: 62%; background: #222; z-index: 1; }
   #keyboard .missing { opacity: 0.35; }
   #keyboard .down { background: var(--accent); }
-  #pedals { display: inline-flex; gap: 4px; }
-  .pedal { width: 30px; height: 70px; fill: none; stroke: currentColor; stroke-width: 4; stroke-linejoin: round; stroke-linecap: round; }
+  #pedals { display: inline-flex; gap: 2px; }
+  .pedal { width: 15px; height: 35px; fill: none; stroke: currentColor; stroke-width: 5; stroke-linejoin: round; stroke-linecap: round; }
   .pedal.down .body, .pedal.half .body { fill: currentColor; }
   .pedal.half .body { fill-opacity: 0.4; }
   .pedal.down .lip, .pedal.half .lip { stroke: Canvas; }
@@ -50,6 +50,13 @@
 <div class="row">
   <label>MIDI input <select id="input"><option>waiting for permission…</option></select></label>
   <button id="panic">Silence (Esc)</button>
+  <span id="last" class="hint"></span>
+</div>
+
+<div id="keyboard"></div>
+<div class="row">
+  <label>Mouse and computer-key velocity <input type="range" id="velocity" min="1" max="127" value="80"></label>
+  <span id="velocity-value">80</span>
   <!-- left to right as on the piano; player.js fills them black (down) or grey (part way) -->
   <span id="pedals">
     <svg id="soft" class="pedal" viewBox="0 0 61 141" role="img"><title>una corda (soft pedal): C</title>
@@ -63,13 +70,6 @@
       <path class="body" d="M28 7Q28 2 33 2H53Q58 2 58 7V126C58 135 51 139 42 139H18C9 139 2 134 2 125C2 116 8 112 15 107C24 100 28 91 28 76Z"/>
       <path class="lip" d="M3 120C5 127 11 129 19 129H42C50 129 55 127 58 122"/></g></svg>
   </span>
-  <span id="last" class="hint"></span>
-</div>
-
-<div id="keyboard"></div>
-<div class="row">
-  <label>Mouse and computer-key velocity <input type="range" id="velocity" min="1" max="127" value="80"></label>
-  <span id="velocity-value">80</span>
 </div>
 <div class="hint">Computer keys A W S E D … play, Z / X shift the octave, space is the pedal, shift is sostenuto, C is the soft pedal.</div>
 
