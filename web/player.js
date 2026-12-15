@@ -3,6 +3,7 @@ import { parsePmod, DEFAULTS } from "./pmod.js";
 import { decodeAttacks } from "./decode.js";
 import { createReverb } from "./reverb.js";
 import { parseMidi, startsAfterPauses } from "./midifile.js";
+import { createScore, scoredRecordings } from "./score.js";
 
 const $ = (id) => document.getElementById(id);
 const say = (text, isError = false) => {
@@ -170,6 +171,19 @@ $("file").onchange = () => {
   panic();
   showCredit();
   load(() => file.arrayBuffer(), file.name);
+};
+
+// ---- settings, folded away until asked for ----------------------------------
+function showSettings(open) {
+  $("settings").hidden = !open;
+  $("fold").setAttribute("aria-expanded", open);
+}
+showSettings(localStorage.getItem("settings") === "open");
+$("fold").onclick = () => {
+  const open = $("settings").hidden;
+  showSettings(open);
+  localStorage.setItem("settings", open ? "open" : "closed");
+  $("fold").blur();             // or space would press it again
 };
 
 // ---- controls -------------------------------------------------------------
@@ -366,8 +380,22 @@ function skip(to) {
 const clockText = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const transport = (action, seconds) => post({ type: "transport", action, seconds });
 
+const score = createScore($("score"));
+let scored = new Set();         // numbers of the recordings that have a score
+let report = null, scoring = 0; // the last word from the sequencer
+
+// where in the recording the sound being heard now is
+function followScore() {
+  if (!report) return;
+  const behind = report.playing ? Math.max(0, report.frame - heardFrame()) / context.sampleRate : 0;
+  score.update(Math.max(0, report.seconds - behind));
+  scoring = report.playing ? requestAnimationFrame(followScore) : 0;
+}
+
 function songReport(data) {
   follow(data.frame);
+  report = data;
+  if (!scoring) followScore();
   playing = data.playing;
   if (data.length !== songLength) showMarks(data.length);
   songLength = data.length;
@@ -408,10 +436,15 @@ function latency() {
   return behind > 0 && behind < 0.5 ? behind : context.baseLatency || 0;
 }
 
-function drawDue() {
+// the output frame coming out of the loudspeaker now
+function heardFrame() {
   const late = 1000 * latency() + Number($("sync").value);
   const offset = Math.min(...arrivals.map((a) => a[1]));
-  const heard = (performance.now() - late - offset) / 1000 * context.sampleRate;
+  return (performance.now() - late - offset) / 1000 * context.sampleRate;
+}
+
+function drawDue() {
+  const heard = heardFrame();
   let n = 0;
   for (; n < waiting.length && waiting[n][3] <= heard; n++) {
     const [status, a, b] = waiting[n], type = status >> 4;
@@ -438,7 +471,7 @@ async function ready() {
   if (!loaded && !loading) loadPicked();
 }
 
-async function playSong(getBuffer, title) {
+async function playSong(getBuffer, title, number) {
   try {
     const events = parseMidi(await getBuffer());
     await ready();
@@ -449,6 +482,8 @@ async function playSong(getBuffer, title) {
     events.forEach((event, i) => packed.set(event, 4 * i));
     post({ type: "song", events: packed, play: true }, [packed.buffer]);
     $("song-title").textContent = title;
+    if (scored.has(number)) score.load(number).catch((e) => say(e.message, true));
+    else score.clear();
     for (const id of ["play", "stop", "seek", "previous", "next"]) $(id).disabled = false;
   } catch (e) {
     say(e.message, true);
@@ -461,16 +496,19 @@ function playPiece(i) {
     const response = await fetch(`maestro/${file}`);
     if (!response.ok) throw new Error(`maestro/${file} is missing: run tools/make_maestro.py again`);
     return response.arrayBuffer();
-  }, `${composer}: ${title} (${year})`);
+  }, `${composer}: ${title} (${year})`, Number.parseInt(file, 10));
 }
 
 function listPieces() {
   const composer = $("composer").value, words = $("search").value.toLowerCase().split(/\s+/).filter(Boolean);
   $("piece").textContent = "";
-  for (const [i, [c, title, year, seconds]] of index.entries()) {
+  const only = $("with-score").checked;
+  for (const [i, [c, title, year, seconds, file]] of index.entries()) {
+    const has = scored.has(Number.parseInt(file, 10));
+    if (only && !has) continue;
     const text = `${c} ${title} ${year}`.toLowerCase();
     if ((composer && c !== composer) || !words.every((w) => text.includes(w))) continue;
-    $("piece").add(new Option(`${composer ? "" : `${c}: `}${title} (${year}, ${clockText(seconds)})`, i));
+    $("piece").add(new Option(`${has ? "♪ " : ""}${composer ? "" : `${c}: `}${title} (${year}, ${clockText(seconds)})`, i));
   }
 }
 
@@ -478,6 +516,8 @@ async function listRecordings() {
   const response = await fetch("maestro/index.json").catch(() => null);
   if (!response?.ok) return;                  // not set up: MIDI files can still be opened
   index = await response.json();
+  scored = await scoredRecordings();
+  $("scores-hint").hidden = !scored.size;
   $("composer").add(new Option("all composers", ""));
   for (const c of new Set(index.map((r) => r[0]))) $("composer").add(new Option(c, c));
   listPieces();
@@ -487,6 +527,7 @@ listRecordings();
 
 $("composer").onchange = () => { $("composer").blur(); listPieces(); };
 $("search").oninput = listPieces;
+$("with-score").onchange = () => { $("with-score").blur(); listPieces(); };
 $("piece").ondblclick = () => { if ($("piece").value) playPiece(Number($("piece").value)); };
 $("piece").onkeydown = (e) => { if (e.key === "Enter" && $("piece").value) playPiece(Number($("piece").value)); };
 $("play-piece").onclick = () => {

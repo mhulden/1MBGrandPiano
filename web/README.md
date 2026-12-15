@@ -51,6 +51,27 @@ non-commercial, with credit, shared alike. After seeking, notes already being he
 the movements or pieces of a set begin, so the page marks the places where playing resumes after
 two seconds with no key held; some of those are only pauses, and some breaks have none.
 
+Recordings marked ♪ have a score, shown below the keyboard with the sounding
+notes coloured. The scores and the note-by-note alignments are from
+[(n)ASAP](https://github.com/CPJKU/asap-dataset), CC BY-NC-SA 4.0. They are
+engraved once, with [Verovio](https://www.verovio.org), so the browser only
+shows them:
+
+    git clone --depth 1 https://github.com/CPJKU/asap-dataset ../data/nasap
+    pip install verovio
+    git clone --depth 1 https://github.com/pl-wnifc/humdrum-chopin-first-editions ../data/chopin-first-editions
+    python3 -I ../tools/make_scores.py ../data/nasap ../maestro-v2.0.0-midi.zip ../data/chopin-first-editions   # -> scores/
+
+Chopin's preludes, Op. 28, and many more of his pieces (nocturnes, mazurkas,
+polonaises and others) are not in (n)ASAP. For those the score is the first
+edition as typed in at the [Fryderyk Chopin Institute](https://chopinscores.org),
+CC BY 4.0 (keep that credit), or (n)ASAP's own where it has the piece.
+Nobody has matched them to the recordings, so `../tools/chopin.py` takes the
+pieces from the title and `../tools/align_score.py` matches the notes; a piece
+is kept only when about three quarters of its notes and of the notes played
+agree. Expect it to miss a few more notes than (n)ASAP's hand-checked
+alignments. It takes about a quarter of an hour.
+
 The keys of a recording are drawn when its sound leaves the loudspeaker, going
 by the output delay the browser reports. Where that is wrong or missing, as it
 can be with Bluetooth, the "Keys later" slider corrects it.
@@ -66,6 +87,7 @@ can be with Bluetooth, the "Keys later" slider corrects it.
 | `midifile.js`, `sequencer.js` | reads a MIDI file; plays it on the audio thread, sample-accurately |
 | `decode.js` | decodes the Opus attacks with the browser's decoder (libopus is not compiled in) |
 | `player.js`, `index.html` | MIDI, keyboards and controls |
+| `score.js` | shows the score of a recording and colours the sounding notes |
 | `reverb.js` | optional room reverb, a feature of this page and not of the engine; off by default |
 | `serve.py` | HTTP or HTTPS server |
 | `latency.html` | test page for delayed sound on a particular browser |
