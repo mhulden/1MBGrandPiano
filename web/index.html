@@ -18,8 +18,11 @@
   #keyboard .black { height: 62%; background: #222; z-index: 1; }
   #keyboard .missing { opacity: 0.35; }
   #keyboard .down { background: var(--accent); }
-  #pedal, #sostenuto, #soft { padding: 0 10px; border: 1px solid #888; border-radius: 4px; }
-  #pedal.down, #sostenuto.down, #soft.down { background: var(--accent); color: #fff; }
+  #pedals { display: inline-flex; gap: 4px; }
+  .pedal { width: 30px; height: 70px; fill: none; stroke: currentColor; stroke-width: 4; stroke-linejoin: round; stroke-linecap: round; }
+  .pedal.down .body, .pedal.half .body { fill: currentColor; }
+  .pedal.half .body { fill-opacity: 0.4; }
+  .pedal.down .lip, .pedal.half .lip { stroke: Canvas; }
   .hint { opacity: 0.7; }
   #piece { width: 100%; }
   #seekbar { flex: 1; min-width: 200px; position: relative; display: flex; }
@@ -47,9 +50,19 @@
 <div class="row">
   <label>MIDI input <select id="input"><option>waiting for permission…</option></select></label>
   <button id="panic">Silence (Esc)</button>
-  <span id="pedal">pedal</span>
-  <span id="sostenuto">sostenuto</span>
-  <span id="soft">soft</span>
+  <!-- left to right as on the piano; player.js fills them black (down) or grey (part way) -->
+  <span id="pedals">
+    <svg id="soft" class="pedal" viewBox="0 0 61 141" role="img"><title>una corda (soft pedal): C</title>
+      <path class="body" d="M28 7Q28 2 33 2H53Q58 2 58 7V126C58 135 51 139 42 139H18C9 139 2 134 2 125C2 116 8 112 15 107C24 100 28 91 28 76Z"/>
+      <path class="lip" d="M3 120C5 127 11 129 19 129H42C50 129 55 127 58 122"/></svg>
+    <svg id="sostenuto" class="pedal" viewBox="0 0 61 141" role="img"><title>sostenuto: shift</title>
+      <path class="body" d="M15 7Q15 2 20 2H41Q46 2 46 7V76C46 100 59 107 59 124C59 134 52 139 43 139H18C9 139 2 134 2 124C2 107 15 100 15 76Z"/>
+      <path class="lip" d="M3 119C6 127 11 129 19 129H42C50 129 55 127 58 119"/></svg>
+    <svg id="pedal" class="pedal" viewBox="0 0 61 141" role="img"><title>sustain: space</title>
+      <g transform="matrix(-1 0 0 1 61 0)">
+      <path class="body" d="M28 7Q28 2 33 2H53Q58 2 58 7V126C58 135 51 139 42 139H18C9 139 2 134 2 125C2 116 8 112 15 107C24 100 28 91 28 76Z"/>
+      <path class="lip" d="M3 120C5 127 11 129 19 129H42C50 129 55 127 58 122"/></g></svg>
+  </span>
   <span id="last" class="hint"></span>
 </div>
 

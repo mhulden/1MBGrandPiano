@@ -226,14 +226,23 @@ function show(key, down) {
   keyElements.get(key)?.classList.toggle("down", down);
 }
 
+// the pedals as drawn: [element, fully up below, fully down from] in controller values
+const PEDAL = { 64: ["pedal", 32, 73],      // where the engine's half pedal begins and ends
+                66: ["sostenuto", 64, 64],
+                67: ["soft", 16, 96] };
+function showPedal(cc, value) {
+  const [id, up, down] = PEDAL[cc] ?? [], el = id && $(id);
+  if (!el) return;
+  el.classList.toggle("down", value >= down);
+  el.classList.toggle("half", value >= up && value < down);
+}
+
 function midi(data) {
   const [status, a, b] = data;
   const type = status >> 4;
   if (type === 9 && b > 0) { show(a, true); $("last").textContent = `key ${a}, velocity ${b}`; }
   else if (type === 8 || type === 9) show(a, false);
-  else if (type === 11 && a === 64) $("pedal").classList.toggle("down", b >= 64);
-  else if (type === 11 && a === 66) $("sostenuto").classList.toggle("down", b >= 64);
-  else if (type === 11 && a === 67) $("soft")?.classList.toggle("down", b >= 64);
+  else if (type === 11) showPedal(a, b);
   post({ type: "midi", data: [status, a ?? 0, b ?? 0] });
 }
 const noteOn = (key, velocity = Number($("velocity").value)) => midi([0x90, key, velocity]);
@@ -250,9 +259,7 @@ function panic() {
 }
 function clearKeys() {
   for (const el of keyElements.values()) el.classList.remove("down");
-  $("pedal").classList.remove("down");
-  $("sostenuto").classList.remove("down");
-  $("soft")?.classList.remove("down");
+  for (const cc in PEDAL) showPedal(cc, 0);
 }
 function silence() {                        // the button and Esc also stop a recording
   transport("pause");
@@ -409,9 +416,7 @@ function drawDue() {
   for (; n < waiting.length && waiting[n][3] <= heard; n++) {
     const [status, a, b] = waiting[n], type = status >> 4;
     if (type === 9 || type === 8) show(a, type === 9 && b > 0);
-    else if (a === 64) $("pedal").classList.toggle("down", b >= 64);
-    else if (a === 66) $("sostenuto").classList.toggle("down", b >= 64);
-    else if (a === 67) $("soft")?.classList.toggle("down", b >= 64);
+    else showPedal(a, b);
   }
   waiting.splice(0, n);
   drawing = waiting.length ? requestAnimationFrame(drawDue) : 0;
