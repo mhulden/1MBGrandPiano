@@ -18,11 +18,22 @@
   #keyboard .black { height: 62%; background: #222; z-index: 1; }
   #keyboard .missing { opacity: 0.35; }
   #keyboard .down { background: var(--accent); }
+  #bar { display: flex; justify-content: space-between; align-items: center; margin: 10px 0; }
+  #fold { display: inline-flex; gap: 6px; align-items: center; background: none; border: 0; padding: 4px 0; color: inherit; font: inherit; cursor: pointer; }
+  #fold svg { width: 18px; height: 11px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+  #fold[aria-expanded="true"] svg { transform: rotate(180deg); }
+  /* ink on paper in the dark theme too */
+  #score { position: relative; height: min(50vh, 440px); overflow-y: auto; background: #fff; color: #000; border: 1px solid #8886; border-radius: 4px; }
+  #score[hidden] { display: none; }
+  #score.between::before { content: "No score for this part of the recording."; display: block; padding: 12px; color: #555; }
+  #score > div { width: 100%; }
+  #score > div > svg { display: block; width: 100%; height: auto; }
+  #score .sounding { fill: var(--accent); stroke: var(--accent); color: var(--accent); }
   #pedals { display: inline-flex; gap: 2px; }
-  .pedal { width: 15px; height: 35px; fill: none; stroke: currentColor; stroke-width: 5; stroke-linejoin: round; stroke-linecap: round; }
-  .pedal.down .body, .pedal.half .body { fill: currentColor; }
-  .pedal.half .body { fill-opacity: 0.4; }
-  .pedal.down .lip, .pedal.half .lip { stroke: Canvas; }
+  #pedals .pedal { width: 15px; height: 35px; fill: none; stroke: currentColor; stroke-width: 5; stroke-linejoin: round; stroke-linecap: round; }
+  #pedals .down .body, #pedals .half .body { fill: currentColor; }
+  #pedals .half .body { fill-opacity: 0.4; }
+  #pedals .down .lip, #pedals .half .lip { stroke: Canvas; }
   .hint { opacity: 0.7; }
   #piece { width: 100%; }
   #seekbar { flex: 1; min-width: 200px; position: relative; display: flex; }
@@ -54,9 +65,10 @@
 </div>
 
 <div id="keyboard"></div>
-<div class="row">
-  <label>Mouse and computer-key velocity <input type="range" id="velocity" min="1" max="127" value="80"></label>
-  <span id="velocity-value">80</span>
+<div id="score" hidden></div>
+<div id="bar">
+  <button id="fold" type="button" aria-expanded="false" aria-controls="settings" title="settings">
+    <svg viewBox="0 0 24 14" aria-hidden="true"><path d="M3 3L12 11L21 3"/></svg><span>Settings</span></button>
   <!-- left to right as on the piano; player.js fills them black (down) or grey (part way) -->
   <span id="pedals">
     <svg id="soft" class="pedal" viewBox="0 0 61 141" role="img"><title>una corda (soft pedal): C</title>
@@ -70,6 +82,11 @@
       <path class="body" d="M28 7Q28 2 33 2H53Q58 2 58 7V126C58 135 51 139 42 139H18C9 139 2 134 2 125C2 116 8 112 15 107C24 100 28 91 28 76Z"/>
       <path class="lip" d="M3 120C5 127 11 129 19 129H42C50 129 55 127 58 122"/></g></svg>
   </span>
+</div>
+<div id="settings" hidden>
+<div class="row">
+  <label>Mouse and computer-key velocity <input type="range" id="velocity" min="1" max="127" value="80"></label>
+  <span id="velocity-value">80</span>
 </div>
 <div class="hint">Computer keys A W S E D … play, Z / X shift the octave, space is the pedal, shift is sostenuto, C is the soft pedal.</div>
 
@@ -91,28 +108,6 @@
   <label for="velCurve">Velocity curve</label><input type="range" id="velCurve" min="0.5" max="4" step="0.05"><span id="velCurve-value"></span>
 </div>
 
-<h2>Recordings</h2>
-<div id="maestro" hidden>
-  <div class="row">
-    <label>composer <select id="composer"></select></label>
-    <input type="search" id="search" placeholder="search titles">
-    <button id="play-piece">Play selected</button>
-  </div>
-  <select id="piece" size="8"></select>
-  <div class="hint">Performances from the <a href="https://magenta.tensorflow.org/datasets/maestro">MAESTRO dataset</a>
-    (Google Magenta), <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>.</div>
-</div>
-<div class="row"><label>MIDI file <input type="file" id="midi-file" accept=".mid,.midi"></label></div>
-<div class="row">
-  <button id="play" disabled>Play</button>
-  <button id="stop" disabled>Stop</button>
-  <button id="previous" disabled title="back to the last pause">⏮</button>
-  <button id="next" disabled title="on to the next pause">⏭</button>
-  <span id="seekbar"><input type="range" id="seek" min="0" max="1" step="0.001" value="0" disabled><span id="marks"></span></span>
-  <span id="time">0:00 / 0:00</span>
-  <span id="section" class="hint"></span>
-</div>
-<div id="song-title" class="hint"></div>
 <div class="row">
   <label>Keys later <input type="range" id="sync" min="-200" max="1500" step="10"></label>
   <span id="sync-value"></span>
@@ -126,7 +121,33 @@
   <div>output delay <span id="delay">–</span></div>
   <div>audio <span id="state">off</span></div>
 </div>
+</div>
 
+<h2>Recordings</h2>
+<div id="maestro" hidden>
+  <div class="row">
+    <label>composer <select id="composer"></select></label>
+    <input type="search" id="search" placeholder="search titles">
+    <label><input type="checkbox" id="with-score"> with a score (♪)</label>
+    <button id="play-piece">Play selected</button>
+  </div>
+  <select id="piece" size="8"></select>
+  <div class="hint">Performances from the <a href="https://magenta.tensorflow.org/datasets/maestro">MAESTRO dataset</a>
+    (Google Magenta), <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>.
+    <span id="scores-hint" hidden>Scores from <a href="https://github.com/CPJKU/asap-dataset">(n)ASAP</a>, under the same licence; more of Chopin's from the
+    <a href="https://chopinscores.org">Fryderyk Chopin Institute</a>'s first editions, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</span></div>
+</div>
+<div class="row"><label>MIDI file <input type="file" id="midi-file" accept=".mid,.midi"></label></div>
+<div class="row">
+  <button id="play" disabled>Play</button>
+  <button id="stop" disabled>Stop</button>
+  <button id="previous" disabled title="back to the last pause">⏮</button>
+  <button id="next" disabled title="on to the next pause">⏭</button>
+  <span id="seekbar"><input type="range" id="seek" min="0" max="1" step="0.001" value="0" disabled><span id="marks"></span></span>
+  <span id="time">0:00 / 0:00</span>
+  <span id="section" class="hint"></span>
+</div>
+<div id="song-title" class="hint"></div>
 <script type="module" src="player.js"></script>
 </body>
 </html>
