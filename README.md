@@ -11,6 +11,11 @@ Click on the screenshot for a live demo of the player. Then load a piano in the 
 
 The current smallest piano model file (headroom-close.pmod) is well under 1 MB (789,848). The player is 99K in Wasm.
 
+### Tiny models
+
+If you really need smaller models, there's also a lossy packing strategy in `tiny/` that reduces piano sizes all the way to 100K, roughly, at its highest setting. You can test the tiny models by clicking the screenshot below:
+
+<a href="https://mhulden.github.io/1MBGrandPiano"><img src="images/tiny-player-screenshot.png" alt="The browser player: an 88-key keyboard with sound controls" width="25%"></a>
 
 ## Main approach
 
