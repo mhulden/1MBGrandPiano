@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tiny piano</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 2rem auto; padding: 0 1rem; }
+  select, button { font: inherit; padding: .3rem .6rem; }
+  #status { margin: 1rem 0; min-height: 3em; }
+  #status.error { color: #b00020; }
+  small { color: #555; }
+</style>
+<h1>Tiny piano</h1>
+<p>
+  <select id="level" disabled>
+    <option value="../splendid.pmod">Original, 1,137 kB</option>
+    <option value="splendid-0.tpm">0: same sound, packed: 553 kB</option>
+    <option value="splendid-1.tpm">1: short attack, 64 kb/s: 354 kB</option>
+    <option value="splendid-2.tpm" selected>2: mono attack, 48 kb/s: 238 kB</option>
+    <option value="splendid-3.tpm">3: one velocity layer less: 183 kB</option>
+    <option value="splendid-4.tpm">4: coarser modes and noise: 150 kB</option>
+    <option value="splendid-5.tpm">5: shorter attack, 32 kb/s: 126 kB</option>
+  </select>
+  <button id="start">Start</button>
+  <button id="demo" disabled>Play demo</button>
+</p>
+<p id="status"></p>
+<p><small>Play with a MIDI keyboard, or the computer keys A W S E D F T G Y H U J K (C4 to C5).
+The demo is Chopin's Nocturne in D-flat major, Op. 27 No. 2, as played in the 2015 competition recording from
+<a href="https://magenta.tensorflow.org/datasets/maestro">MAESTRO</a> (CC BY-NC-SA 4.0: non-commercial, with credit, shared alike). Levels 0 to 5 are made from the Splendid model
+(<code>tiny/minify.py</code>) and unpacked in the browser; use Chrome, Edge or Firefox on localhost or https.</small></p>
+<script type="module" src="tinyplayer.js"></script>
