@@ -66,11 +66,11 @@ $("start").onclick = async () => {
   $("start").disabled = true;
   try {
     await startAudio();
-    $("level").disabled = false;
     await load();
   } catch (e) { say(e.message, true); }
 };
-$("level").onchange = load;
+// before Start the menu only chooses; Start loads whatever is selected then
+$("level").onchange = () => { if (wasm) load(); };
 
 $("demo").onclick = async () => {
   if (playing) return send({ type: "transport", action: "stop" });
