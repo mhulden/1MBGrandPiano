@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>audio delay test</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 640px; margin: 24px auto; padding: 0 16px; }
+  button { font: inherit; display: block; width: 100%; padding: 24px; margin: 12px 0; touch-action: none; }
+  pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Audio delay test</h1>
+<p>Reload, then: tap A. Tap C once, wait a few seconds, tap A again. If A is now late, tap D, then A once more.</p>
+<button id="a">A: built-in oscillator</button>
+<button id="b">B: beep made on the audio thread (as the piano is)</button>
+<button id="c">C: stall the audio thread for 2 seconds (as loading a piano does)</button>
+<button id="d">D: restart the audio (suspend and resume)</button>
+<pre id="info">tap a button to start</pre>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const worklet = `
+registerProcessor("beep", class extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.left = 0; this.blocks = 0;
+    this.port.onmessage = ({ data }) => {
+      if (data === "stall") { const end = Date.now() + 2000; while (Date.now() < end); return; }
+      this.left = 0.08 * sampleRate; this.port.postMessage({ echo: data });
+    };
+  }
+  process(_in, [[out]]) {
+    for (let i = 0; i < out.length; i++)
+      out[i] = this.left > 0 ? 0.3 * Math.sin(2 * Math.PI * 880 * this.left-- / sampleRate) : 0;
+    if (++this.blocks % 64 === 0) this.port.postMessage({ frame: currentFrame });
+    return true;
+  }
+});`;
+
+let context = null, node = null, trip = null, first = null, frame = 0, arrived = 0;
+
+async function start() {
+  if (context) return context.resume();
+  context = new AudioContext({ latencyHint: "interactive" });
+  context.resume();
+  await context.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet], { type: "text/javascript" })));
+  node = new AudioWorkletNode(context, "beep", { numberOfInputs: 0 });
+  node.connect(context.destination);
+  node.port.onmessage = ({ data }) => {
+    if (data.echo !== undefined) trip = performance.now() - data.echo;
+    else {
+      frame = data.frame; arrived = performance.now();
+      first ??= [arrived, frame];
+    }
+  };
+  setInterval(show, 500);
+}
+
+const ms = (s) => (s === undefined ? "not reported" : `${Math.round(1000 * s)} ms`);
+function show() {
+  const speed = first && arrived - first[0] > 2000
+    ? ((frame - first[1]) / context.sampleRate / ((arrived - first[0]) / 1000)).toFixed(3) : "measuring";
+  $("info").textContent = [
+    `state: ${context.state}, ${context.sampleRate} Hz`,
+    `base latency: ${ms(context.baseLatency)}`,
+    `output latency: ${ms(context.outputLatency)}`,
+    `behind, by output timestamp: ${ms(context.currentTime - (context.getOutputTimestamp?.().contextTime ?? NaN))}`,
+    `message to the audio thread and back: ${trip === null ? "tap B" : `${Math.round(trip)} ms`}`,
+    `audio thread speed (1.000 is real time): ${speed}`,
+    `audio thread clock minus page clock: ${ms(frame / context.sampleRate - context.currentTime)}`,
+  ].join("\n");
+}
+
+$("a").onpointerdown = async () => {
+  await start();
+  const osc = context.createOscillator(), gain = context.createGain();
+  osc.frequency.value = 880;
+  gain.gain.value = 0.3;
+  osc.connect(gain).connect(context.destination);
+  osc.start();
+  osc.stop(context.currentTime + 0.08);
+};
+$("b").onpointerdown = async () => {
+  await start();
+  node?.port.postMessage(performance.now());
+};
+$("c").onclick = async () => {
+  await start();
+  node?.port.postMessage("stall");
+};
+$("d").onclick = async () => {
+  if (!context) return;
+  await context.suspend();
+  await new Promise((r) => setTimeout(r, 300));
+  await context.resume();
+  first = null;                 // measure the speed afresh
+};
+</script>
+</body>
+</html>
