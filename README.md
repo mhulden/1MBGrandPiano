@@ -147,6 +147,21 @@ tools/                    command-line programs and scripts around the C engine
 ├── make_demo_midi.py     writes the demo MIDI file (Bach prelude, repeats, runs, chords)
 └── make_resonance_demo.py  renders a short phrase with sympathetic resonance off, then on
 
+tiny/
+├── ablate.py             the ablation experiment, which takes the 25 % fit apart one change at a time and renders each variant on the intro (output goes to out/tiny/ablate/).
+├── listen.py             cuts a passage from a MIDI file and renders it through the C engine with several models, using the same gain for all so levels compare fairly.
+├── make_levels.py        builds the first listening test (A to E, from the original down to 113 kB) and renders each one.
+├── midiinfo.py           a minimal MIDI reader with a tempo map, used to pick and cut test passages.
+├── minify.py             the minifier, which turns a .pmod into a .tpm at level 0 to 5 (from lossless to the smallest we still like).
+├── notecheck.py          renders single notes with two models and compares waveform match and level error, a numeric check for when you can't listen.
+├── opusio.py             encodes and decodes the short attack audio with libopus through ctypes, plus the resampling helpers.
+├── pmodio.py             a standalone .pmod reader and writer for versions 1 and 2, with a byte-exact round trip.
+├── rangecoder.py         the adaptive binary range coder and the number codes built on it, which the JS decoder is ported from line for line.
+├── refit.py              trims the full fit to its strongest 25 % of modes and refines it again on the GPU, into out/tiny/ so the existing fit is untouched.
+├── thin.py               drops whole velocity layers and merges every second key above a limit, so the engine shifts the neighbour sample instead.
+├── TPM.md                the specification of the .tpm file format, the loss options and the demo player.
+└── tpm.py                the compressor itself, which packs a .pmod to a .tpm and unpacks it back, with options for how much to lose.
+
 web/                      the browser player
 ├── index.html            the page: keyboard, sliders, meters
 ├── player.js             page logic: MIDI input, computer keys, pedal, controls, loading
@@ -164,4 +179,16 @@ web/                      the browser player
 ├── test_decode.py        helper for test.mjs: decodes attacks with libopus to compare against
 ├── package.json          one line, telling node that the .js files are modules
 └── README.md             how to run the player
+
+web/tiny/
+├── demo.mid              the demo song, Chopin's Nocturne Op. 27 No. 2 from MAESTRO (2015 recording, CC BY-NC-SA 4.0).
+├── index.html            the page, with a level menu, Start and demo buttons and a status line.
+├── splendid-0.tpm        the Splendid piano at level 0, lossless (553 kB).
+├── splendid-1.tpm        level 1, with a shorter and lower-bitrate attack (354 kB).
+├── splendid-2.tpm        level 2, with a mono 50 ms attack at 48 kb/s (238 kB), the default in the menu.
+├── splendid-3.tpm        level 3, which also drops one velocity layer (183 kB).
+├── splendid-4.tpm        level 4, which also quantises the modes coarsely and prunes the weakest (150 kB).
+├── splendid-5.tpm        level 5, which also cuts the attack to 40 ms at 32 kb/s (126 kB, not yet listened to).
+├── tinyplayer.js         the page's module, which loads a level, builds the model, plays the demo and handles computer keys and MIDI input.
+└── tpm.js                the JavaScript decoder that turns a .tpm back into a standard .pmod in the browser.
 ```
