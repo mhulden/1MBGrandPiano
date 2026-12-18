@@ -52,7 +52,7 @@ the movements or pieces of a set begin, so the page marks the places where playi
 two seconds with no key held; some of those are only pauses, and some breaks have none.
 
 Recordings marked ♪ have a score, shown below the keyboard with the sounding
-notes coloured. The scores and the note-by-note alignments are from
+notes coloured and the measure being played tinted. Click a note, or anywhere in a measure, to jump there and pause; Play carries on from that point. The speed slider (20 to 150 %, double-click for 100 %) slows or speeds up the recording without changing the pitch. The scores and the note-by-note alignments are from
 [(n)ASAP](https://github.com/CPJKU/asap-dataset), CC BY-NC-SA 4.0. They are
 engraved once, with [Verovio](https://www.verovio.org), so the browser only
 shows them:
@@ -87,7 +87,7 @@ can be with Bluetooth, the "Keys later" slider corrects it.
 | `midifile.js`, `sequencer.js` | reads a MIDI file; plays it on the audio thread, sample-accurately |
 | `decode.js` | decodes the Opus attacks with the browser's decoder (libopus is not compiled in) |
 | `player.js`, `index.html` | MIDI, keyboards and controls |
-| `score.js` | shows the score of a recording and colours the sounding notes |
+| `score.js` | shows the score of a recording, colours the sounding notes, tints the current measure and turns clicks into seeks |
 | `reverb.js` | optional room reverb, a feature of this page and not of the engine; off by default |
 | `serve.py` | HTTP or HTTPS server |
 | `latency.html` | test page for delayed sound on a particular browser |

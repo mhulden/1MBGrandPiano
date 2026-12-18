@@ -28,6 +28,8 @@
   #score.between::before { content: "No score for this part of the recording."; display: block; padding: 12px; color: #555; }
   #score > div { width: 100%; }
   #score > div > svg { display: block; width: 100%; height: auto; }
+  #score svg { cursor: pointer; }
+  #score .measure-now { fill: var(--accent); fill-opacity: 0.13; stroke: none; }
   #score .sounding { fill: var(--accent); stroke: var(--accent); color: var(--accent); }
   #pedals { display: inline-flex; gap: 2px; }
   #pedals .pedal { width: 15px; height: 35px; fill: none; stroke: currentColor; stroke-width: 5; stroke-linejoin: round; stroke-linecap: round; }
@@ -77,7 +79,7 @@
     <svg id="sostenuto" class="pedal" viewBox="0 0 61 141" role="img"><title>sostenuto: shift</title>
       <path class="body" d="M15 7Q15 2 20 2H41Q46 2 46 7V76C46 100 59 107 59 124C59 134 52 139 43 139H18C9 139 2 134 2 124C2 107 15 100 15 76Z"/>
       <path class="lip" d="M3 119C6 127 11 129 19 129H42C50 129 55 127 58 119"/></svg>
-    <svg id="pedal" class="pedal" viewBox="0 0 61 141" role="img"><title>sustain: space</title>
+    <svg id="pedal" class="pedal" viewBox="0 0 61 141" role="img"><title>sustain: V</title>
       <g transform="matrix(-1 0 0 1 61 0)">
       <path class="body" d="M28 7Q28 2 33 2H53Q58 2 58 7V126C58 135 51 139 42 139H18C9 139 2 134 2 125C2 116 8 112 15 107C24 100 28 91 28 76Z"/>
       <path class="lip" d="M3 120C5 127 11 129 19 129H42C50 129 55 127 58 122"/></g></svg>
@@ -88,7 +90,7 @@
   <label>Mouse and computer-key velocity <input type="range" id="velocity" min="1" max="127" value="80"></label>
   <span id="velocity-value">80</span>
 </div>
-<div class="hint">Computer keys A W S E D … play, Z / X shift the octave, space is the pedal, shift is sostenuto, C is the soft pedal.</div>
+<div class="hint">Computer keys A W S E D … play, Z / X shift the octave, V is the sustain pedal, shift is sostenuto, C is the soft pedal. Space plays and pauses a recording.</div>
 
 <div class="params">
   <label for="reverb">Reverb (page only)</label><input type="range" id="reverb" min="0" max="1" step="0.02" value="0"><span id="reverb-value">dry</span>
@@ -145,6 +147,7 @@
   <button id="next" disabled title="on to the next pause">⏭</button>
   <span id="seekbar"><input type="range" id="seek" min="0" max="1" step="0.001" value="0" disabled><span id="marks"></span></span>
   <span id="time">0:00 / 0:00</span>
+  <label title="double-click to go back to 100 %">speed <input type="range" id="speed" min="20" max="150" step="5" value="100"> <span id="speed-value">100%</span></label>
   <span id="section" class="hint"></span>
 </div>
 <div id="song-title" class="hint"></div>

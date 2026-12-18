@@ -28,6 +28,7 @@ async function startAudio() {
   window.addEventListener("pointerdown", () => { if (context.state !== "running") context.resume(); });
   await context.audioWorklet.addModule("worklet.js");
   node = new AudioWorkletNode(context, "pmod-piano", { numberOfInputs: 0, outputChannelCount: [2] });
+  node.port.postMessage({ type: "speed", value: Number($("speed").value) / 100 });
   // the engine and the reverb meet in `output`, where the peak is measured
   const output = context.createGain();
   output.connect(context.destination);
@@ -317,16 +318,17 @@ $("keyboard").onpointerdown = (e) => { e.preventDefault(); mouseTo(keyAt(e)); };
 window.addEventListener("pointermove", (e) => { if (mouseKey !== null && e.buttons) mouseTo(keyAt(e) ?? mouseKey); });
 window.addEventListener("pointerup", () => mouseTo(null));
 
-// computer keyboard: two rows as piano keys, Z / X octave, space = pedal, shift = sostenuto, C = soft pedal
+// computer keyboard: two rows as piano keys, Z / X octave, V = sustain pedal, shift = sostenuto, C = soft pedal, space = play / pause
 const LAYOUT = ["KeyA", "KeyW", "KeyS", "KeyE", "KeyD", "KeyF", "KeyT", "KeyG", "KeyY", "KeyH", "KeyU", "KeyJ",
   "KeyK", "KeyO", "KeyL", "KeyP", "Semicolon"];
 let octave = 60;
 const typed = new Map();      // physical key -> note, so an octave change cannot stick one
 
 window.addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || e.target.type === "file" || e.target.type === "search" || e.target.id === "piece") return;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.type === "file" || e.target.type === "search" || e.target.id === "piece" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA" || e.target.type === "text") return;
   const i = LAYOUT.indexOf(e.code);
-  if (e.code === "Space") { e.preventDefault(); if (!e.repeat) pedal(true); }
+  if (e.code === "Space") { e.preventDefault(); if (!e.repeat) $("play").click(); }
+  else if (e.code === "KeyV") { if (!e.repeat) pedal(true); }
   else if (e.code === "ShiftLeft" || e.code === "ShiftRight") { if (!e.repeat) sostenuto(true); }
   else if (e.code === "Escape") silence();
   else if (e.code === "KeyC") { if (!e.repeat) soft(true); }
@@ -335,7 +337,8 @@ window.addEventListener("keydown", (e) => {
   else if (i >= 0 && !e.repeat) { typed.set(e.code, octave + i); noteOn(octave + i); }
 });
 window.addEventListener("keyup", (e) => {
-  if (e.code === "Space") { e.preventDefault(); pedal(false); }
+  if (e.code === "Space") e.preventDefault();             // a focused button would be pressed again on release
+  else if (e.code === "KeyV") pedal(false);
   else if (e.code === "ShiftLeft" || e.code === "ShiftRight") sostenuto(false);
   else if (e.code === "KeyC") soft(false);
   else if (typed.has(e.code)) { noteOff(typed.get(e.code)); typed.delete(e.code); }
@@ -344,6 +347,7 @@ window.addEventListener("blur", () => {         // key releases are lost with th
   for (const key of typed.values()) noteOff(key);
   typed.clear();
   mouseTo(null);
+  pedal(false);
   sostenuto(false);
   soft(false);
 });
@@ -380,7 +384,7 @@ function skip(to) {
 const clockText = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const transport = (action, seconds) => post({ type: "transport", action, seconds });
 
-const score = createScore($("score"));
+const score = createScore($("score"), (seconds) => { transport("pause"); skip(seconds); });
 let scored = new Set();         // numbers of the recordings that have a score
 let report = null, scoring = 0; // the last word from the sequencer
 
@@ -388,7 +392,7 @@ let report = null, scoring = 0; // the last word from the sequencer
 function followScore() {
   if (!report) return;
   const behind = report.playing ? Math.max(0, report.frame - heardFrame()) / context.sampleRate : 0;
-  score.update(Math.max(0, report.seconds - behind));
+  score.update(Math.max(0, report.seconds - behind * Number($("speed").value) / 100));
   scoring = report.playing ? requestAnimationFrame(followScore) : 0;
 }
 
@@ -543,6 +547,13 @@ $("play").onclick = async () => {
   await ready();
   transport(playing ? "pause" : "play");
 };
+// slower or faster, without changing the pitch: the recording's clock runs at this fraction of real time
+$("speed").oninput = () => {
+  const percent = Number($("speed").value);
+  $("speed-value").textContent = `${percent}%`;
+  post({ type: "speed", value: percent / 100 });
+};
+$("speed").ondblclick = () => { $("speed").value = 100; $("speed").oninput(); };
 $("stop").onclick = () => { $("stop").blur(); transport("stop"); };
 $("previous").onclick = () => {
   $("previous").blur();

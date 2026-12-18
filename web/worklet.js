@@ -26,6 +26,8 @@ class PianoProcessor extends AudioWorkletProcessor {
     } else if (msg.type === "param") {
       this.params[msg.name] = msg.value;
       this.engine?.setParam(msg.name, msg.value);
+    } else if (msg.type === "speed") {
+      this.song.speed = msg.value;
     } else if (msg.type === "song") {
       this.song.load(this.engine, msg.events);
       if (msg.play) this.song.play(this.engine);

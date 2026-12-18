@@ -11,7 +11,8 @@ export class Sequencer {
     this.count = 0;
     this.length = 0;
     this.playing = false;
-    this.clock = 0;             // position in samples
+    this.clock = 0;             // position in samples (of the recording, not of the output)
+    this.speed = 1;             // recording seconds per output second; the notes themselves are not changed
     this.next = 0;              // first event not yet sent
     this.sent = [];             // events sent since `take`
     this.frame = 0;             // output frame now being rendered
@@ -97,13 +98,13 @@ export class Sequencer {
       if (this.playing) {
         while (this.next < this.count && this.due(this.next) <= this.clock)
           this.send(engine, this.data(this.next++));
-        if (this.next < this.count) n = Math.min(n, this.due(this.next) - this.clock);
+        if (this.next < this.count) n = Math.min(n, Math.max(1, Math.ceil((this.due(this.next) - this.clock) / this.speed)));
       }
       engine.render(left.subarray(done, done + n), right.subarray(done, done + n));
       done += n;
       this.frame = frame + done;
       if (this.playing) {
-        this.clock += n;
+        this.clock += n * this.speed;
         if (this.seconds >= this.length) this.pause(engine);
       }
     }
