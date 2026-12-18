@@ -89,11 +89,21 @@ export function createScore(box, onSeek = () => {}) {
     if (!el) return;
     el.querySelector(":scope > .measure-now")?.remove();
     if (!on) return;
-    let box_;
-    try { box_ = el.getBBox(); } catch { return; }
-    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    // the extent of the staff lines: the measure's own bounding box also takes in slurs, hairpins and
+    // the like, which run on into the next measures
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, space = 0;
+    try {
+      for (const path of el.querySelectorAll(":scope > .staff > path")) {
+        const b = path.getBBox();
+        x0 = Math.min(x0, b.x); x1 = Math.max(x1, b.x + b.width); y0 = Math.min(y0, b.y); y1 = Math.max(y1, b.y + b.height);
+      }
+      const first = el.querySelectorAll(":scope > .staff")[0]?.querySelectorAll(":scope > path");
+      if (first?.length >= 5) space = (first[4].getBBox().y - first[0].getBBox().y) / 4;
+    } catch { return; }
+    if (!(x1 > x0)) return;
+    const pad = 3 * space, rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
     rect.setAttribute("class", "measure-now");
-    for (const [k, v] of Object.entries({ x: box_.x, y: box_.y, width: box_.width, height: box_.height })) rect.setAttribute(k, v);
+    for (const [k, v] of Object.entries({ x: x0, y: y0 - pad, width: x1 - x0, height: y1 - y0 + 2 * pad })) rect.setAttribute(k, v);
     el.prepend(rect);
   }
   function colour() {

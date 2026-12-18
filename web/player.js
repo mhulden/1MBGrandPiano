@@ -396,7 +396,10 @@ function followScore() {
   scoring = report.playing ? requestAnimationFrame(followScore) : 0;
 }
 
+let staleSaid = false;
 function songReport(data) {
+  // a worklet kept from before the speed slider cannot change speed: say so, once
+  if (data.speed === undefined && !staleSaid) { staleSaid = true; say("The browser kept an old worklet.js or sequencer.js: reload with Ctrl+Shift+R (Cmd+Shift+R) for the speed slider to work.", true); }
   follow(data.frame);
   report = data;
   if (!scoring) followScore();
